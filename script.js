@@ -398,6 +398,15 @@
     ];
   }
 
+  function createWarpThreads() {
+    return [
+      { id: 'wt-1', x1: 185, y1: 288, x2: 335, y2: 365, phase: 0.0, active: true, sag: 18, hitFlash: 0 },
+      { id: 'wt-2', x1: 495, y1: 150, x2: 605, y2: 245, phase: 1.4, active: false, sag: -14, hitFlash: 0 },
+      { id: 'wt-3', x1: 675, y1: 245, x2: 785, y2: 150, phase: 2.9, active: true, sag: 16, hitFlash: 0 },
+      { id: 'wt-4', x1: 945, y1: 365, x2: 1095, y2: 288, phase: 4.2, active: false, sag: -16, hitFlash: 0 },
+    ];
+  }
+
   function createSteamParticle(index) {
     const vents = [
       { x: 112, y: 616 },
@@ -466,6 +475,9 @@
       tokens: createEnergyTokens(),
       heatSources: createHeatSources(),
       bolometerNodes: createBolometerNodes(),
+      warpThreads: createWarpThreads(),
+      warpPenaltyTimer: 0,
+      warpNoticeTimer: 0,
       activePulses: [],
       hud: createHudState(),
       environment: createEnvironment(),
@@ -600,13 +612,74 @@
     return false;
   }
 
+  function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function segmentsIntersect(x1, y1, x2, y2, x3, y3, x4, y4) {
+    const denom = (y4 - y3) * (x2 - x1) - (x4 - x3) * (y2 - y1);
+    if (Math.abs(denom) < 0.0001) return false;
+    const ua = ((x4 - x3) * (y1 - y3) - (y4 - y3) * (x1 - x3)) / denom;
+    const ub = ((x2 - x1) * (y1 - y3) - (y2 - y1) * (x1 - x3)) / denom;
+    return ua >= 0 && ua <= 1 && ub >= 0 && ub <= 1;
+  }
+
   function hasClearPulsePath(x1, y1, x2, y2) {
     for (const plat of gameState.platforms) {
       if (segmentIntersectsRect(x1, y1, x2, y2, plat.x, plat.y, plat.width, plat.height)) {
         return false;
       }
     }
+    // Active tangled warp threads block pulse paths to hidden heat sources
+    for (const thread of gameState.warpThreads) {
+      if (thread.active && segmentsIntersect(x1, y1, x2, y2, thread.x1, thread.y1, thread.x2, thread.y2)) {
+        thread.hitFlash = 0.45;
+        return false;
+      }
+    }
     return true;
+  }
+
+  /**
+   * Toggle tangled warp threads between safe/dormant and active hazard states.
+   * Player contact with an active thread applies a recoverable penalty with cooldown.
+   */
+  function updateWarpThreads(dt) {
+    if (gameState.warpPenaltyTimer > 0) {
+      gameState.warpPenaltyTimer = Math.max(0, gameState.warpPenaltyTimer - dt);
+    }
+    if (gameState.warpNoticeTimer > 0) {
+      gameState.warpNoticeTimer = Math.max(0, gameState.warpNoticeTimer - dt);
+    }
+
+    const player = gameState.player;
+    const hitRadius = Math.min(player.width, player.height) * 0.45;
+
+    for (const thread of gameState.warpThreads) {
+      thread.active = Math.sin(gameState.elapsedTime * 0.75 + thread.phase) > -0.15;
+      if (thread.hitFlash > 0) {
+        thread.hitFlash = Math.max(0, thread.hitFlash - dt);
+      }
+
+      if (!thread.active || gameState.mode !== GAME_MODES.PLAYING || gameState.warpPenaltyTimer > 0) {
+        continue;
+      }
+
+      const dist = pointToSegmentDist(player.x, player.y, thread.x1, thread.y1, thread.x2, thread.y2);
+      if (dist <= hitRadius) {
+        thread.hitFlash = 0.65;
+        gameState.warpPenaltyTimer = 1.1;
+        gameState.warpNoticeTimer = 1.6;
+        gameState.score = Math.max(0, gameState.score - 10);
+        gameState.energy = Math.max(0, gameState.energy - 15);
+        player.health = Math.max(1, player.health - 1);
+      }
+    }
   }
 
   /**
@@ -1772,6 +1845,64 @@
     ctx.restore();
   }
 
+  function drawWarpThreads() {
+    const t = gameState.elapsedTime;
+    for (const thread of gameState.warpThreads) {
+      const mx = (thread.x1 + thread.x2) * 0.5;
+      const my = (thread.y1 + thread.y2) * 0.5;
+
+      ctx.save();
+      if (!thread.active) {
+        // SAFE THREAD: calm, thin, low-contrast slate-teal line
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.52)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(thread.x1, thread.y1);
+        ctx.quadraticCurveTo(mx, my + thread.sag * 0.5, thread.x2, thread.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = '#475569';
+        ctx.beginPath();
+        ctx.arc(thread.x1, thread.y1, 3.5, 0, Math.PI * 2);
+        ctx.arc(thread.x2, thread.y2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // ACTIVE HAZARD THREAD: tangled crackling magenta/crimson double-strand
+        const jitter = Math.sin(t * 22 + thread.phase) * 5;
+        ctx.strokeStyle = thread.hitFlash > 0 ? 'rgba(254, 240, 138, 0.85)' : 'rgba(244, 63, 94, 0.28)';
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.moveTo(thread.x1, thread.y1);
+        ctx.quadraticCurveTo(mx, my + thread.sag + jitter, thread.x2, thread.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = thread.hitFlash > 0 ? '#fef08a' : '#e879f9';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(thread.x1, thread.y1);
+        ctx.quadraticCurveTo(mx, my + thread.sag + jitter, thread.x2, thread.y2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#f43f5e';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(thread.x1, thread.y1);
+        ctx.quadraticCurveTo(mx, my - thread.sag * 0.65 - jitter, thread.x2, thread.y2);
+        ctx.stroke();
+
+        // Glowing hazard anchor caps
+        ctx.fillStyle = '#f43f5e';
+        ctx.beginPath();
+        ctx.arc(thread.x1, thread.y1, 5, 0, Math.PI * 2);
+        ctx.arc(thread.x2, thread.y2, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
   function drawActivePulses() {
     ctx.save();
     for (const pulse of gameState.activePulses) {
@@ -1929,8 +2060,12 @@
     ctx.fillText(`INPUT: ${hud.lastInputLabel}`, 72, footerY + 5);
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = COLORS.textMuted;
-    ctx.fillText(hud.statusBanner, WORLD.width * 0.5, footerY + 5);
+    ctx.fillStyle = gameState.warpNoticeTimer > 0 ? '#fb7185' : COLORS.textMuted;
+    ctx.fillText(
+      gameState.warpNoticeTimer > 0 ? 'WARP THREAD PENALTY (-10 SCORE / -15 ENERGY)' : hud.statusBanner,
+      WORLD.width * 0.5,
+      footerY + 5
+    );
 
     ctx.textAlign = 'right';
     ctx.fillStyle = COLORS.textMuted;
@@ -1956,6 +2091,7 @@
 
     drawPlatforms();
     drawGyroscope();
+    drawWarpThreads();
     drawHazards();
     drawEnergyTokens();
     drawActivePulses();
@@ -1989,6 +2125,7 @@
 
     updatePlatformsPlaceholder(dt);
     updateHazardsPlaceholder();
+    updateWarpThreads(dt);
     updateEnergyTokens(dt);
     updatePulsesAndBolometers(dt);
     updateEnvironment(dt);
