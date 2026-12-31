@@ -331,7 +331,7 @@
 
     ui.btnStart.addEventListener('click', () => {
       showingHowto = false;
-      gameState.level = selectedStartLevel;
+      loadLevel(selectedStartLevel);
       setGameMode(GAME_MODES.PLAYING);
       playTone(440, 0.12, 'triangle', 0.07);
     });
@@ -353,7 +353,7 @@
     for (const btn of ui.levelButtons) {
       btn.addEventListener('click', () => {
         selectedStartLevel = Number(btn.dataset.level) || 1;
-        gameState.level = selectedStartLevel;
+        loadLevel(selectedStartLevel);
         for (const other of ui.levelButtons) {
           other.classList.toggle('is-active', other === btn);
         }
@@ -470,7 +470,14 @@
     };
   }
 
-  function createHeatSources() {
+  function createHeatSources(level = 1) {
+    if (level === 1) {
+      // Level 1 learning chamber: 2 hidden heat sources with simple, clear shot paths
+      return [
+        { id: 'hs-1', nodeId: 'B1', x: 255, y: 215, radius: 20, mapped: false, revealTimer: 0, strength: 0.95 },
+        { id: 'hs-2', nodeId: 'B2', x: 1025, y: 215, radius: 20, mapped: false, revealTimer: 0, strength: 0.95 },
+      ];
+    }
     return [
       { id: 'hs-1', nodeId: 'B1', x: 205, y: 195, radius: 18, mapped: false, revealTimer: 0, strength: 0.92 },
       { id: 'hs-2', nodeId: 'B2', x: 640, y: 155, radius: 20, mapped: false, revealTimer: 0, strength: 1.0 },
@@ -478,11 +485,32 @@
     ];
   }
 
-  function createBolometerNodes() {
+  function createBolometerNodes(level = 1) {
+    if (level === 1) {
+      return [
+        { id: 'B1', label: 'BOL-1', mapped: false, flashTimer: 0 },
+        { id: 'B2', label: 'BOL-2', mapped: false, flashTimer: 0 },
+      ];
+    }
     return [
       { id: 'B1', label: 'BOL-1', mapped: false, flashTimer: 0 },
       { id: 'B2', label: 'BOL-2', mapped: false, flashTimer: 0 },
       { id: 'B3', label: 'BOL-3', mapped: false, flashTimer: 0 },
+    ];
+  }
+
+  function createBumpers(level = 1) {
+    if (level === 1) {
+      // Small set of angled reflector bumpers for learning indirect rebounds
+      return [
+        { id: 'bmp-l', x: 350, y: 365, length: 92, angleDeg: -32, hitFlash: 0 },
+        { id: 'bmp-r', x: 930, y: 365, length: 92, angleDeg: 32, hitFlash: 0 },
+      ];
+    }
+    return [
+      { id: 'bmp-l', x: 330, y: 355, length: 84, angleDeg: -36, hitFlash: 0 },
+      { id: 'bmp-m', x: 640, y: 215, length: 76, angleDeg: 0, hitFlash: 0 },
+      { id: 'bmp-r', x: 950, y: 355, length: 84, angleDeg: 36, hitFlash: 0 },
     ];
   }
 
@@ -547,11 +575,11 @@
     };
   }
 
-  function createInitialState() {
+  function createInitialState(level = 1) {
     return {
       mode: GAME_MODES.TITLE,
       elapsedTime: 0,
-      level: 1,
+      level,
       score: 0,
       energy: 45,
       maxEnergy: 100,
@@ -567,10 +595,11 @@
       player: createPlayer(),
       gyroscope: createGyroscope(),
       platforms: createPlatforms(),
+      bumpers: createBumpers(level),
       hazards: createHazards(),
       tokens: createEnergyTokens(),
-      heatSources: createHeatSources(),
-      bolometerNodes: createBolometerNodes(),
+      heatSources: createHeatSources(level),
+      bolometerNodes: createBolometerNodes(level),
       warpThreads: createWarpThreads(),
       warpPenaltyTimer: 0,
       warpNoticeTimer: 0,
@@ -580,11 +609,23 @@
     };
   }
 
-  let gameState = createInitialState();
+  let gameState = createInitialState(1);
+
+  function loadLevel(level) {
+    gameState.level = level;
+    gameState.pulsesRemaining = gameState.maxPulses;
+    gameState.bumpers = createBumpers(level);
+    gameState.heatSources = createHeatSources(level);
+    gameState.bolometerNodes = createBolometerNodes(level);
+    gameState.activePulses = [];
+    for (const thread of gameState.warpThreads) {
+      thread.active = level > 1;
+    }
+  }
 
   function resetGameState(options = {}) {
     const previousMode = gameState.mode;
-    gameState = createInitialState();
+    gameState = createInitialState(selectedStartLevel);
     if (options.keepMode) {
       gameState.mode = previousMode === GAME_MODES.PAUSED ? GAME_MODES.PLAYING : previousMode;
     }
@@ -765,7 +806,12 @@
     const hitRadius = Math.min(player.width, player.height) * 0.45;
 
     for (const thread of gameState.warpThreads) {
-      thread.active = Math.sin(gameState.elapsedTime * 0.75 + thread.phase) > -0.15;
+      // Level 1 keeps all warp threads inactive for clear learning shot paths
+      if (gameState.level === 1) {
+        thread.active = false;
+      } else {
+        thread.active = Math.sin(gameState.elapsedTime * 0.75 + thread.phase) > -0.15;
+      }
       if (thread.hitFlash > 0) {
         thread.hitFlash = Math.max(0, thread.hitFlash - dt);
       }
@@ -816,7 +862,18 @@
       const prevRadius = pulse.radius;
       pulse.radius += pulse.speed * dt;
 
-      // Mark pulse as an indirect rebound once its wavefront touches an arena wall
+      // Mark pulse as an indirect rebound when hitting an arena wall or angled bumper
+      for (const bumper of gameState.bumpers) {
+        if (bumper.hitFlash > 0) {
+          bumper.hitFlash = Math.max(0, bumper.hitFlash - dt);
+        }
+        const distB = Math.hypot(bumper.x - pulse.x, bumper.y - pulse.y);
+        if (distB <= pulse.radius + bumper.length * 0.35 && distB >= prevRadius - bumper.length * 0.35) {
+          pulse.rebounded = true;
+          bumper.hitFlash = 0.35;
+        }
+      }
+
       if (
         !pulse.rebounded &&
         (pulse.x - pulse.radius <= WORLD.padding + 8 ||
@@ -879,21 +936,13 @@
     // Advance level when all heat sources are mapped
     const allMapped = gameState.heatSources.every((s) => s.mapped);
     if (allMapped) {
-      gameState.level += 1;
+      const nextLevel = gameState.level + 1;
       gameState.score += 50;
-      gameState.pulsesRemaining = gameState.maxPulses;
-      gameState.objectiveNoticeText = `LEVEL ${gameState.level}! OBJECTIVE BONUS (+50 SCORE)`;
+      loadLevel(nextLevel);
+      gameState.objectiveNoticeText = `LEVEL ${nextLevel}! OBJECTIVE BONUS (+50 SCORE)`;
       gameState.objectiveNoticeColor = '#fef08a';
       gameState.objectiveNoticeTimer = 2.4;
-
-      for (const s of gameState.heatSources) {
-        s.mapped = false;
-        s.revealTimer = 0;
-      }
-      for (const n of gameState.bolometerNodes) {
-        n.mapped = false;
-        n.flashTimer = 1.0;
-      }
+      playTone(660, 0.2, 'triangle', 0.08);
     }
   }
 
@@ -2008,6 +2057,40 @@
     ctx.restore();
   }
 
+  function drawBumpers() {
+    for (const bumper of gameState.bumpers) {
+      ctx.save();
+      ctx.translate(bumper.x, bumper.y);
+      ctx.rotate((bumper.angleDeg * Math.PI) / 180);
+
+      const hw = bumper.length * 0.5;
+      const flashing = bumper.hitFlash > 0;
+
+      // Subtle bounce halo on pulse contact
+      if (flashing) {
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.28)';
+        ctx.beginPath();
+        ctx.roundRect(-hw - 6, -12, bumper.length + 12, 24, 8);
+        ctx.fill();
+      }
+
+      // Metallic angled bumper body
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = flashing ? '#fef08a' : '#22d3ee';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -6, bumper.length, 12, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Bright reflective strip on top face
+      ctx.fillStyle = flashing ? '#fef08a' : '#67e8f9';
+      ctx.fillRect(-hw + 8, -3, bumper.length - 16, 2.5);
+
+      ctx.restore();
+    }
+  }
+
   function drawWarpThreads() {
     const t = gameState.elapsedTime;
     for (const thread of gameState.warpThreads) {
@@ -2275,6 +2358,7 @@
     );
 
     drawPlatforms();
+    drawBumpers();
     drawGyroscope();
     drawWarpThreads();
     drawHazards();
