@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynamo Gyroscope</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="game-shell" aria-label="Dynamo Gyroscope game viewport">
+    <canvas
+      id="game-canvas"
+      width="1280"
+      height="720"
+      aria-label="Dynamo Gyroscope interactive playfield"
+    >
+      Your browser does not support the HTML5 Canvas element.
+    </canvas>
+
+    <!-- Minimal floating UI overlay driven by central game state -->
+    <div id="ui-overlay" class="ui-overlay is-visible" aria-live="polite">
+      <section id="panel-title" class="overlay-panel">
+        <p class="eyebrow">2D HTML5 Canvas Scaffold</p>
+        <h1>Dynamo Gyroscope</h1>
+        <p class="subtitle">
+          Core loop, responsive viewport, input handlers, and placeholder systems ready for full physics.
+        </p>
+        <div class="controls-legend">
+          <span><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</span>
+          <span><kbd>Q</kbd> / <kbd>E</kbd> Gyro Spin</span>
+          <span><kbd>Space</kbd> Pulse</span>
+          <span><kbd>Mouse</kbd> Aim / Click</span>
+          <span><kbd>P</kbd> Pause</span>
+          <span><kbd>R</kbd> Reset</span>
+        </div>
+        <button id="btn-start" class="action-btn" type="button">Start Prototype</button>
+      </section>
+
+      <section id="panel-paused" class="overlay-panel is-hidden">
+        <p class="eyebrow">Game Paused</p>
+        <h2>Dynamo On Standby</h2>
+        <div class="button-row">
+          <button id="btn-resume" class="action-btn" type="button">Resume</button>
+          <button id="btn-restart-pause" class="action-btn secondary" type="button">Reset State</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="corner-controls" aria-label="Quick controls">
+      <button id="btn-toggle-pause" class="chip-btn" type="button" title="Pause or resume (P)">Pause</button>
+      <button id="btn-reset" class="chip-btn" type="button" title="Reset game state (R)">Reset</button>
+    </div>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
