@@ -382,6 +382,22 @@
     };
   }
 
+  function createHeatSources() {
+    return [
+      { id: 'hs-1', nodeId: 'B1', x: 205, y: 195, radius: 18, mapped: false, revealTimer: 0, strength: 0.92 },
+      { id: 'hs-2', nodeId: 'B2', x: 640, y: 155, radius: 20, mapped: false, revealTimer: 0, strength: 1.0 },
+      { id: 'hs-3', nodeId: 'B3', x: 1075, y: 195, radius: 18, mapped: false, revealTimer: 0, strength: 0.85 },
+    ];
+  }
+
+  function createBolometerNodes() {
+    return [
+      { id: 'B1', label: 'BOL-1', mapped: false, flashTimer: 0 },
+      { id: 'B2', label: 'BOL-2', mapped: false, flashTimer: 0 },
+      { id: 'B3', label: 'BOL-3', mapped: false, flashTimer: 0 },
+    ];
+  }
+
   function createSteamParticle(index) {
     const vents = [
       { x: 112, y: 616 },
@@ -448,6 +464,9 @@
       platforms: createPlatforms(),
       hazards: createHazards(),
       tokens: createEnergyTokens(),
+      heatSources: createHeatSources(),
+      bolometerNodes: createBolometerNodes(),
+      activePulses: [],
       hud: createHudState(),
       environment: createEnvironment(),
     };
@@ -551,8 +570,94 @@
 
     if (inputState.keysPressed.has('Space') || inputState.mouse.clicked) {
       player.pulseTimer = 0.4;
+      gameState.activePulses.push({
+        x: player.x,
+        y: player.y,
+        radius: player.radius,
+        maxRadius: 340,
+        speed: 420,
+        hitIds: new Set(),
+      });
     } else if (player.pulseTimer > 0) {
       player.pulseTimer = Math.max(0, player.pulseTimer - dt);
+    }
+  }
+
+  /**
+   * Check whether a straight segment from (x1, y1) to (x2, y2) intersects any
+   * solid platform AABB. Used so pulses only map hidden heat sources via a valid path.
+   */
+  function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
+    const steps = 16;
+    for (let i = 1; i < steps; i += 1) {
+      const t = i / steps;
+      const sx = x1 + (x2 - x1) * t;
+      const sy = y1 + (y2 - y1) * t;
+      if (sx >= rx && sx <= rx + rw && sy >= ry && sy <= ry + rh) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasClearPulsePath(x1, y1, x2, y2) {
+    for (const plat of gameState.platforms) {
+      if (segmentIntersectsRect(x1, y1, x2, y2, plat.x, plat.y, plat.width, plat.height)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Advance active pulses, check valid paths to hidden heat sources, update
+   * corresponding bolometer nodes, and fade brief thermal signatures.
+   */
+  function updatePulsesAndBolometers(dt) {
+    for (const source of gameState.heatSources) {
+      if (source.revealTimer > 0) {
+        source.revealTimer = Math.max(0, source.revealTimer - dt);
+      }
+    }
+
+    for (const node of gameState.bolometerNodes) {
+      if (node.flashTimer > 0) {
+        node.flashTimer = Math.max(0, node.flashTimer - dt);
+      }
+    }
+
+    for (let i = gameState.activePulses.length - 1; i >= 0; i -= 1) {
+      const pulse = gameState.activePulses[i];
+      const prevRadius = pulse.radius;
+      pulse.radius += pulse.speed * dt;
+
+      for (const source of gameState.heatSources) {
+        if (pulse.hitIds.has(source.id)) {
+          continue;
+        }
+        const dist = Math.hypot(source.x - pulse.x, source.y - pulse.y);
+        if (dist <= pulse.radius + source.radius && dist >= prevRadius - source.radius) {
+          pulse.hitIds.add(source.id);
+          if (hasClearPulsePath(pulse.x, pulse.y, source.x, source.y)) {
+            const firstMap = !source.mapped;
+            source.mapped = true;
+            source.revealTimer = 2.6; // Brief heat signature reveal
+
+            const node = gameState.bolometerNodes.find((n) => n.id === source.nodeId);
+            if (node) {
+              node.mapped = true;
+              node.flashTimer = 1.2;
+            }
+            if (firstMap) {
+              gameState.score += 25;
+            }
+          }
+        }
+      }
+
+      if (pulse.radius >= pulse.maxRadius) {
+        gameState.activePulses.splice(i, 1);
+      }
     }
   }
 
@@ -1667,6 +1772,60 @@
     ctx.restore();
   }
 
+  function drawActivePulses() {
+    ctx.save();
+    for (const pulse of gameState.activePulses) {
+      const alpha = clamp(1 - pulse.radius / pulse.maxRadius, 0, 1);
+      ctx.strokeStyle = `rgba(34, 211, 238, ${(alpha * 0.65).toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(pulse.x, pulse.y, pulse.radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw heat signatures ONLY during a brief post-hit reveal window.
+   * Hidden sources are never rendered before a successful pulse hit.
+   */
+  function drawHeatSignatures() {
+    for (const source of gameState.heatSources) {
+      if (source.revealTimer <= 0) {
+        continue;
+      }
+
+      const fade = clamp(source.revealTimer / 0.8, 0, 1);
+      ctx.save();
+      ctx.translate(source.x, source.y);
+      ctx.globalAlpha = fade;
+
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, source.radius * 2.1);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.85)');
+      grad.addColorStop(0.45, 'rgba(249, 115, 22, 0.48)');
+      grad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, source.radius * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#fdba74';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(0, 0, source.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(`${source.nodeId} HEAT SIG`, 0, -source.radius - 8);
+
+      ctx.restore();
+    }
+  }
+
   function drawHud() {
     const hud = gameState.hud;
     const barX = 56;
@@ -1721,6 +1880,42 @@
     );
 
     // Bottom status strip
+    // Top-right Bolometer Array status panel (clear of corner controls)
+    const bolW = 210;
+    const bolH = 88;
+    const bolX = WORLD.width - 56 - bolW;
+    const bolY = 56;
+    ctx.fillStyle = COLORS.hudBg;
+    ctx.strokeStyle = COLORS.hudBorder;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(bolX, bolY, bolW, bolH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillStyle = COLORS.textPrimary;
+    ctx.fillText('BOLOMETER ARRAY', bolX + 12, bolY + 20);
+
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    gameState.bolometerNodes.forEach((node, idx) => {
+      const ny = bolY + 40 + idx * 18;
+      const isFlashing = node.flashTimer > 0;
+      ctx.fillStyle = node.mapped ? (isFlashing ? '#fef08a' : '#34d399') : '#475569';
+      ctx.beginPath();
+      ctx.arc(bolX + 18, ny - 3, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = COLORS.textPrimary;
+      ctx.fillText(node.label, bolX + 30, ny);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = node.mapped ? '#34d399' : COLORS.textMuted;
+      ctx.fillText(node.mapped ? 'MAPPED' : 'UNMAPPED', bolX + bolW - 12, ny);
+      ctx.textAlign = 'left';
+    });
+
     const footerY = WORLD.height - 62;
     ctx.fillStyle = COLORS.hudBg;
     ctx.strokeStyle = COLORS.hudBorder;
@@ -1763,6 +1958,8 @@
     drawGyroscope();
     drawHazards();
     drawEnergyTokens();
+    drawActivePulses();
+    drawHeatSignatures();
     drawPlayer();
     drawHud();
 
@@ -1793,6 +1990,7 @@
     updatePlatformsPlaceholder(dt);
     updateHazardsPlaceholder();
     updateEnergyTokens(dt);
+    updatePulsesAndBolometers(dt);
     updateEnvironment(dt);
     updateHudPlaceholder(dt);
   }
