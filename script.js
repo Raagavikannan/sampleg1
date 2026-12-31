@@ -501,6 +501,15 @@
         { id: 'hs-2', nodeId: 'B2', x: 1025, y: 215, radius: 20, mapped: false, revealTimer: 0, strength: 0.95 },
       ];
     }
+    if (level === 2) {
+      // Level 2 complex chamber: 4 hidden heat sources requiring indirect rebound paths
+      return [
+        { id: 'hs-1', nodeId: 'B1', x: 195, y: 175, radius: 18, mapped: false, revealTimer: 0, strength: 0.92 },
+        { id: 'hs-2', nodeId: 'B2', x: 520, y: 145, radius: 18, mapped: false, revealTimer: 0, strength: 0.95 },
+        { id: 'hs-3', nodeId: 'B3', x: 760, y: 145, radius: 18, mapped: false, revealTimer: 0, strength: 0.95 },
+        { id: 'hs-4', nodeId: 'B4', x: 1085, y: 175, radius: 18, mapped: false, revealTimer: 0, strength: 0.90 },
+      ];
+    }
     return [
       { id: 'hs-1', nodeId: 'B1', x: 205, y: 195, radius: 18, mapped: false, revealTimer: 0, strength: 0.92 },
       { id: 'hs-2', nodeId: 'B2', x: 640, y: 155, radius: 20, mapped: false, revealTimer: 0, strength: 1.0 },
@@ -513,6 +522,14 @@
       return [
         { id: 'B1', label: 'BOL-1', mapped: false, flashTimer: 0 },
         { id: 'B2', label: 'BOL-2', mapped: false, flashTimer: 0 },
+      ];
+    }
+    if (level === 2) {
+      return [
+        { id: 'B1', label: 'BOL-1', mapped: false, flashTimer: 0 },
+        { id: 'B2', label: 'BOL-2', mapped: false, flashTimer: 0 },
+        { id: 'B3', label: 'BOL-3', mapped: false, flashTimer: 0 },
+        { id: 'B4', label: 'BOL-4', mapped: false, flashTimer: 0 },
       ];
     }
     return [
@@ -528,6 +545,16 @@
       return [
         { id: 'bmp-l', x: 350, y: 365, length: 92, angleDeg: -32, hitFlash: 0 },
         { id: 'bmp-r', x: 930, y: 365, length: 92, angleDeg: 32, hitFlash: 0 },
+      ];
+    }
+    if (level === 2) {
+      // Complex chamber with 5 angled bumper walls for multi-path indirect rebounds
+      return [
+        { id: 'bmp-w1', x: 265, y: 385, length: 90, angleDeg: -38, hitFlash: 0 },
+        { id: 'bmp-w2', x: 435, y: 235, length: 82, angleDeg: 28, hitFlash: 0 },
+        { id: 'bmp-m', x: 640, y: 225, length: 96, angleDeg: 0, hitFlash: 0 },
+        { id: 'bmp-e2', x: 845, y: 235, length: 82, angleDeg: -28, hitFlash: 0 },
+        { id: 'bmp-e1', x: 1015, y: 385, length: 90, angleDeg: 38, hitFlash: 0 },
       ];
     }
     return [
@@ -647,6 +674,7 @@
 
   function loadLevel(level) {
     gameState.level = level;
+    gameState.maxPulses = level >= 2 ? 12 : 10;
     gameState.pulsesRemaining = gameState.maxPulses;
     gameState.shotsFired = 0;
     gameState.shotsHit = 0;
@@ -2410,7 +2438,7 @@
     const objPct = totalSources > 0 ? mappedCount / totalSources : 0;
 
     const bolW = 224;
-    const bolH = 112;
+    const bolH = 58 + gameState.bolometerNodes.length * 18;
     const bolX = WORLD.width - 56 - bolW;
     const bolY = 56;
     ctx.fillStyle = COLORS.hudBg;
@@ -2451,7 +2479,7 @@
 
     // Objective progress bar
     const progX = bolX + 12;
-    const progY = bolY + 92;
+    const progY = bolY + bolH - 20;
     const progW = bolW - 24;
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(progX, progY, progW, 8);
