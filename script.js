@@ -309,14 +309,18 @@
   function createGyroscope() {
     return {
       x: WORLD.width * 0.5,
-      y: WORLD.height * 0.48,
-      outerRadius: 96,
-      midRadius: 68,
-      innerRadius: 38,
+      y: WORLD.height * 0.46,
+      outerRadius: 98,
+      innerRadius: 70,
+      flywheelRadius: 42,
+      // Independent animation angles
       outerAngle: 0,
-      midAngle: Math.PI * 0.25,
-      innerAngle: 0,
-      rpm: 60, // Placeholder spin indicator (no angular momentum/torque yet).
+      innerAngle: Math.PI * 0.2,
+      flywheelAngle: 0,
+      // Assembly telemetry values (placeholder math, full physics TBD)
+      rpm: 90,
+      tiltDeg: 0,
+      stability: 86,
       charge: 0.45,
       targetTilt: 0,
     };
@@ -571,16 +575,29 @@
     const gyro = gameState.gyroscope;
     const spinInput = (isKeyHeld('KeyE') ? 1 : 0) - (isKeyHeld('KeyQ') ? 1 : 0);
 
-    gyro.rpm = clamp(gyro.rpm + spinInput * 80 * dt - inputState.mouse.wheelDelta * 12, 15, 240);
+    gyro.rpm = clamp(gyro.rpm + spinInput * 90 * dt - inputState.mouse.wheelDelta * 12, 15, 240);
 
-    const spinRate = (gyro.rpm / 60) * 1.4;
-    gyro.outerAngle += spinRate * 0.65 * dt;
-    gyro.midAngle -= spinRate * 1.05 * dt;
-    gyro.innerAngle += spinRate * 1.6 * dt;
+    // Independent angular speeds for outer gimbal, inner gimbal, and central flywheel
+    const spinFactor = gyro.rpm / 60;
+    gyro.outerAngle += (0.28 + spinFactor * 0.24) * dt;
+    gyro.innerAngle -= (0.52 + spinFactor * 0.48) * dt;
+    gyro.flywheelAngle += (1.9 + spinFactor * 2.4) * dt;
 
+    // Smooth tilt target driven by pointer position (or subtle sway when outside)
     if (inputState.mouse.inside) {
       gyro.targetTilt = Math.atan2(inputState.mouse.y - gyro.y, inputState.mouse.x - gyro.x);
+      const normX = clamp((inputState.mouse.x - gyro.x) / (WORLD.width * 0.35), -1, 1);
+      const desiredTiltDeg = normX * 42;
+      gyro.tiltDeg += (desiredTiltDeg - gyro.tiltDeg) * Math.min(1, dt * 4.5);
+    } else {
+      const idleTiltDeg = Math.sin(gameState.elapsedTime * 0.9) * 14;
+      gyro.tiltDeg += (idleTiltDeg - gyro.tiltDeg) * Math.min(1, dt * 2.5);
     }
+
+    // Derived stability: higher RPM stabilizes, extreme tilt lowers stability
+    const rpmBonus = clamp(gyro.rpm / 220, 0, 1) * 72;
+    const tiltPenalty = (Math.abs(gyro.tiltDeg) / 45) * 32;
+    gyro.stability = Math.round(clamp(55 + rpmBonus * 0.62 - tiltPenalty, 10, 100));
 
     gyro.charge = clamp(gyro.rpm / 240, 0.08, 1);
     gameState.energy = Math.round(gyro.charge * gameState.maxEnergy);
@@ -1049,13 +1066,14 @@
 
   function drawGyroscope() {
     const gyro = gameState.gyroscope;
-    const { x, y, outerRadius, midRadius, innerRadius } = gyro;
+    const { x, y, outerRadius, innerRadius, flywheelRadius } = gyro;
+    const tiltRad = (gyro.tiltDeg * Math.PI) / 180;
 
     ctx.save();
     ctx.translate(x, y);
 
     // Subtle dynamo energy halo
-    const halo = ctx.createRadialGradient(0, 0, innerRadius * 0.4, 0, 0, outerRadius * 1.45);
+    const halo = ctx.createRadialGradient(0, 0, flywheelRadius * 0.4, 0, 0, outerRadius * 1.45);
     halo.addColorStop(0, `rgba(34, 211, 238, ${0.14 + gyro.charge * 0.22})`);
     halo.addColorStop(1, 'rgba(34, 211, 238, 0)');
     ctx.fillStyle = halo;
@@ -1063,70 +1081,149 @@
     ctx.arc(0, 0, outerRadius * 1.45, 0, Math.PI * 2);
     ctx.fill();
 
-    // Tilt aim vector indicator (mouse direction preview)
+    // Subtle assembly tilt axis line
     ctx.save();
-    ctx.rotate(gyro.targetTilt);
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.35)';
-    ctx.setLineDash([6, 6]);
+    ctx.rotate(tiltRad);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+    ctx.setLineDash([5, 5]);
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(innerRadius + 6, 0);
-    ctx.lineTo(outerRadius + 28, 0);
+    ctx.moveTo(0, -outerRadius - 22);
+    ctx.lineTo(0, outerRadius + 16);
     ctx.stroke();
-    ctx.restore();
+    ctx.setLineDash([]);
 
-    // Outer brass gimbal ring
+    // --- 1. Outer Gimbal Ring (Brass + Coil Blocks) ---
     ctx.save();
     ctx.rotate(gyro.outerAngle);
     ctx.strokeStyle = COLORS.gyroBrass;
-    ctx.lineWidth = 8;
+    ctx.lineWidth = 9;
     ctx.beginPath();
-    ctx.arc(0, 0, outerRadius, 0.15, Math.PI - 0.15);
+    ctx.arc(0, 0, outerRadius, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, outerRadius, Math.PI + 0.15, Math.PI * 2 - 0.15);
-    ctx.stroke();
+
+    // Four machined copper coil mounts on the outer gimbal
+    for (let i = 0; i < 4; i += 1) {
+      ctx.save();
+      ctx.rotate((i * Math.PI) / 2);
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = COLORS.gyroCopper;
+      ctx.lineWidth = 2;
+      ctx.fillRect(outerRadius - 8, -11, 16, 22);
+      ctx.strokeRect(outerRadius - 8, -11, 16, 22);
+      // Coil winding ticks
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(outerRadius - 5, -5);
+      ctx.lineTo(outerRadius + 5, -5);
+      ctx.moveTo(outerRadius - 5, 0);
+      ctx.lineTo(outerRadius + 5, 0);
+      ctx.moveTo(outerRadius - 5, 5);
+      ctx.lineTo(outerRadius + 5, 5);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.restore();
 
-    // Middle cyan induction ring
-    ctx.save();
-    ctx.rotate(gyro.midAngle);
-    ctx.strokeStyle = COLORS.accentCyan;
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, midRadius, midRadius * 0.72, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // Inner copper rotor ring
+    // --- 2. Inner Gimbal Ring (Cyan Induction Ring + Pivot Pins) ---
     ctx.save();
     ctx.rotate(gyro.innerAngle);
+    ctx.strokeStyle = COLORS.accentCyan;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, innerRadius, innerRadius * 0.72, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Pivot pins linking inner gimbal to outer housing
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(-innerRadius, 0, 4.5, 0, Math.PI * 2);
+    ctx.arc(innerRadius, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // --- 3. Central Flywheel (Independent High-Speed Rotor) ---
+    ctx.save();
+    ctx.rotate(gyro.flywheelAngle);
+
+    // Weighted outer flywheel rim
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(0, 0, flywheelRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Copper coil ring inlay
     ctx.strokeStyle = COLORS.gyroCopper;
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.ellipse(0, 0, innerRadius, innerRadius * 0.56, Math.PI * 0.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, flywheelRadius - 9, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.restore();
 
-    // Dynamo core node
+    // Radial spokes for unmistakably visible rotation
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 4;
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 11, Math.sin(a) * 11);
+      ctx.lineTo(Math.cos(a) * (flywheelRadius - 4), Math.sin(a) * (flywheelRadius - 4));
+      ctx.stroke();
+    }
+
+    // Center axle hub & glowing dynamo core
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = COLORS.accentCyan;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.arc(0, 0, 14, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = COLORS.accentAmber;
     ctx.beginPath();
-    ctx.arc(0, 0, 6, 0, Math.PI * 2);
+    ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
-    // Center placeholder caption
+    ctx.restore(); // end tilt transform
+
+    // --- Telemetry Readout: Tilt, Spin, Stability ---
+    const panelW = 292;
+    const panelH = 34;
+    const panelY = outerRadius + 18;
+    ctx.fillStyle = COLORS.hudBg;
+    ctx.strokeStyle = COLORS.hudBorder;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(-panelW * 0.5, panelY, panelW, panelH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    const tiltText = `${gyro.tiltDeg >= 0 ? '+' : ''}${gyro.tiltDeg.toFixed(1)}°`;
+    const spinText = `${Math.round(gyro.rpm)} RPM`;
+    const stabText = `${gyro.stability}%`;
+    const stabColor = gyro.stability >= 75 ? '#34d399' : gyro.stability >= 45 ? '#f59e0b' : '#f43f5e';
+
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-    ctx.textAlign = 'center';
+    ctx.textAlign = 'left';
     ctx.fillStyle = COLORS.textMuted;
-    ctx.fillText(`GYRO · ${Math.round(gyro.rpm)} RPM`, 0, outerRadius + 24);
+    ctx.fillText('TILT ', -panelW * 0.5 + 12, panelY + 21);
+    ctx.fillStyle = COLORS.textPrimary;
+    ctx.fillText(tiltText, -panelW * 0.5 + 48, panelY + 21);
+
+    ctx.fillStyle = COLORS.textMuted;
+    ctx.fillText('SPIN ', -panelW * 0.5 + 106, panelY + 21);
+    ctx.fillStyle = COLORS.accentCyan;
+    ctx.fillText(spinText, -panelW * 0.5 + 142, panelY + 21);
+
+    ctx.fillStyle = COLORS.textMuted;
+    ctx.fillText('STAB ', -panelW * 0.5 + 212, panelY + 21);
+    ctx.fillStyle = stabColor;
+    ctx.fillText(stabText, -panelW * 0.5 + 248, panelY + 21);
 
     ctx.restore();
   }
@@ -1484,9 +1581,9 @@
       updatePlayerPlaceholder(dt);
       updateGyroscopePlaceholder(dt);
     } else {
-      gameState.gyroscope.outerAngle += 0.35 * dt;
-      gameState.gyroscope.midAngle -= 0.55 * dt;
-      gameState.gyroscope.innerAngle += 0.85 * dt;
+      gameState.gyroscope.outerAngle += 0.24 * dt;
+      gameState.gyroscope.innerAngle -= 0.42 * dt;
+      gameState.gyroscope.flywheelAngle += 1.4 * dt;
     }
 
     updatePlatformsPlaceholder();
