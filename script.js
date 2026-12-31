@@ -28,6 +28,8 @@
     TITLE: 'title',
     PLAYING: 'playing',
     PAUSED: 'paused',
+    LEVEL_WIN: 'levelWin',
+    LEVEL_LOSE: 'levelLose',
     GAME_OVER: 'gameOver',
   };
 
@@ -104,6 +106,13 @@
     panelTitle: document.getElementById('panel-title'),
     panelHowto: document.getElementById('panel-howto'),
     panelPaused: document.getElementById('panel-paused'),
+    panelResult: document.getElementById('panel-result'),
+    resultEyebrow: document.getElementById('result-eyebrow'),
+    resultTitle: document.getElementById('result-title'),
+    resultScore: document.getElementById('result-score'),
+    resultAccuracy: document.getElementById('result-accuracy'),
+    btnResultRestart: document.getElementById('btn-result-restart'),
+    btnResultNext: document.getElementById('btn-result-next'),
     btnStart: document.getElementById('btn-start'),
     btnHowto: document.getElementById('btn-howto'),
     btnHowtoBack: document.getElementById('btn-howto-back'),
@@ -362,6 +371,20 @@
     }
 
     ui.btnResume.addEventListener('click', () => setGameMode(GAME_MODES.PLAYING));
+    if (ui.btnResultRestart) {
+      ui.btnResultRestart.addEventListener('click', () => {
+        const currentLvl = gameState.level;
+        gameState.score = 0;
+        loadLevel(currentLvl);
+        setGameMode(GAME_MODES.PLAYING);
+      });
+    }
+    if (ui.btnResultNext) {
+      ui.btnResultNext.addEventListener('click', () => {
+        loadLevel(gameState.level + 1);
+        setGameMode(GAME_MODES.PLAYING);
+      });
+    }
     ui.btnRestartPause.addEventListener('click', () => {
       resetGameState();
       setGameMode(GAME_MODES.PLAYING);
@@ -585,6 +608,8 @@
       maxEnergy: 100,
       pulsesRemaining: 10,
       maxPulses: 10,
+      shotsFired: 0,
+      shotsHit: 0,
       indirectRebounds: 0,
       wastedShots: 0,
       objectiveNoticeTimer: 0,
@@ -623,6 +648,8 @@
   function loadLevel(level) {
     gameState.level = level;
     gameState.pulsesRemaining = gameState.maxPulses;
+    gameState.shotsFired = 0;
+    gameState.shotsHit = 0;
     gameState.bumpers = createBumpers(level);
     gameState.heatSources = createHeatSources(level);
     gameState.bolometerNodes = createBolometerNodes(level);
@@ -668,16 +695,36 @@
   function syncOverlayUI() {
     const isTitle = gameState.mode === GAME_MODES.TITLE;
     const isPaused = gameState.mode === GAME_MODES.PAUSED;
+    const isWin = gameState.mode === GAME_MODES.LEVEL_WIN;
+    const isLose = gameState.mode === GAME_MODES.LEVEL_LOSE;
+    const isResult = isWin || isLose;
 
-    ui.overlay.classList.toggle('is-visible', isTitle || isPaused);
+    ui.overlay.classList.toggle('is-visible', isTitle || isPaused || isResult);
     ui.panelTitle.classList.toggle('is-hidden', !isTitle || showingHowto);
     if (ui.panelHowto) {
       ui.panelHowto.classList.toggle('is-hidden', !isTitle || !showingHowto);
     }
     ui.panelPaused.classList.toggle('is-hidden', !isPaused);
+    if (ui.panelResult) {
+      ui.panelResult.classList.toggle('is-hidden', !isResult);
+      if (isResult) {
+        const acc = gameState.shotsFired > 0
+          ? Math.round((gameState.shotsHit / gameState.shotsFired) * 100)
+          : 0;
+        ui.resultEyebrow.textContent = isWin ? `Level ${gameState.level} Cleared` : `Level ${gameState.level} Failed`;
+        ui.resultTitle.textContent = isWin
+          ? (gameState.level === 1 ? 'Tutorial Complete!' : 'Level Complete!')
+          : 'Out of Pulses';
+        ui.resultScore.textContent = String(gameState.score);
+        ui.resultAccuracy.textContent = `${acc}%`;
+        if (ui.btnResultNext) {
+          ui.btnResultNext.style.display = isWin ? 'inline-block' : 'none';
+        }
+      }
+    }
 
     ui.btnTogglePause.textContent = isPaused ? 'Resume' : 'Pause';
-    ui.btnTogglePause.disabled = isTitle;
+    ui.btnTogglePause.disabled = isTitle || isResult;
     syncSoundButtons();
   }
 
@@ -747,6 +794,7 @@
     if ((inputState.keysPressed.has('Space') || inputState.mouse.clicked) && gameState.pulsesRemaining > 0) {
       player.pulseTimer = 0.4;
       gameState.pulsesRemaining -= 1;
+      gameState.shotsFired += 1;
       if (gameState.tutorial && gameState.tutorial.active) {
         gameState.tutorial.fired = true;
       }
@@ -932,6 +980,7 @@
               node.flashTimer = 1.2;
             }
             if (firstMap) {
+              gameState.shotsHit += 1;
               if (pulse.rebounded) {
                 gameState.score += 45;
                 gameState.indirectRebounds += 1;
@@ -973,23 +1022,21 @@
       gameState.tutorial.missHintTimer = Math.max(0, gameState.tutorial.missHintTimer - dt);
     }
 
-    // Advance level when all heat sources are mapped
+    // Level Win / Lose rules
     const allMapped = gameState.heatSources.every((s) => s.mapped);
-    if (allMapped) {
-      const wasTutorial = gameState.level === 1 && gameState.tutorial && gameState.tutorial.active;
-      const nextLevel = gameState.level + 1;
-      gameState.score += 50;
-      loadLevel(nextLevel);
-      if (wasTutorial) {
-        gameState.tutorial.completed = true;
-        gameState.tutorial.active = false;
-        gameState.objectiveNoticeText = 'TUTORIAL COMPLETE! LEVEL 2 UNLOCKED (+50 SCORE)';
-      } else {
-        gameState.objectiveNoticeText = `LEVEL ${nextLevel}! OBJECTIVE BONUS (+50 SCORE)`;
+    if (gameState.mode === GAME_MODES.PLAYING) {
+      if (allMapped) {
+        if (gameState.level === 1 && gameState.tutorial) {
+          gameState.tutorial.completed = true;
+          gameState.tutorial.active = false;
+        }
+        gameState.score += 50;
+        playTone(660, 0.22, 'triangle', 0.08);
+        setGameMode(GAME_MODES.LEVEL_WIN);
+      } else if (gameState.pulsesRemaining === 0 && gameState.activePulses.length === 0) {
+        playTone(150, 0.28, 'sawtooth', 0.08);
+        setGameMode(GAME_MODES.LEVEL_LOSE);
       }
-      gameState.objectiveNoticeColor = '#fef08a';
-      gameState.objectiveNoticeTimer = 2.6;
-      playTone(660, 0.2, 'triangle', 0.08);
     }
   }
 
