@@ -463,9 +463,17 @@
     return {
       mode: GAME_MODES.TITLE,
       elapsedTime: 0,
+      level: 1,
       score: 0,
       energy: 45,
       maxEnergy: 100,
+      pulsesRemaining: 10,
+      maxPulses: 10,
+      indirectRebounds: 0,
+      wastedShots: 0,
+      objectiveNoticeTimer: 0,
+      objectiveNoticeText: '',
+      objectiveNoticeColor: '#34d399',
       tokensCollected: 0,
       showHitboxes: true,
       player: createPlayer(),
@@ -580,14 +588,17 @@
       player.facingAngle = Math.atan2(inputState.mouse.y - player.y, inputState.mouse.x - player.x);
     }
 
-    if (inputState.keysPressed.has('Space') || inputState.mouse.clicked) {
+    if ((inputState.keysPressed.has('Space') || inputState.mouse.clicked) && gameState.pulsesRemaining > 0) {
       player.pulseTimer = 0.4;
+      gameState.pulsesRemaining -= 1;
       gameState.activePulses.push({
         x: player.x,
         y: player.y,
         radius: player.radius,
         maxRadius: 340,
         speed: 420,
+        rebounded: false,
+        mappedAny: false,
         hitIds: new Set(),
       });
     } else if (player.pulseTimer > 0) {
@@ -678,6 +689,9 @@
         gameState.score = Math.max(0, gameState.score - 10);
         gameState.energy = Math.max(0, gameState.energy - 15);
         player.health = Math.max(1, player.health - 1);
+        gameState.objectiveNoticeText = 'THREAD COLLISION (-10 SCORE / -15 ENERGY)';
+        gameState.objectiveNoticeColor = '#fb7185';
+        gameState.objectiveNoticeTimer = 1.8;
       }
     }
   }
@@ -687,6 +701,10 @@
    * corresponding bolometer nodes, and fade brief thermal signatures.
    */
   function updatePulsesAndBolometers(dt) {
+    if (gameState.objectiveNoticeTimer > 0) {
+      gameState.objectiveNoticeTimer = Math.max(0, gameState.objectiveNoticeTimer - dt);
+    }
+
     for (const source of gameState.heatSources) {
       if (source.revealTimer > 0) {
         source.revealTimer = Math.max(0, source.revealTimer - dt);
@@ -704,6 +722,17 @@
       const prevRadius = pulse.radius;
       pulse.radius += pulse.speed * dt;
 
+      // Mark pulse as an indirect rebound once its wavefront touches an arena wall
+      if (
+        !pulse.rebounded &&
+        (pulse.x - pulse.radius <= WORLD.padding + 8 ||
+          pulse.x + pulse.radius >= WORLD.width - WORLD.padding - 8 ||
+          pulse.y - pulse.radius <= WORLD.padding + 8 ||
+          pulse.y + pulse.radius >= WORLD.height - WORLD.padding - 8)
+      ) {
+        pulse.rebounded = true;
+      }
+
       for (const source of gameState.heatSources) {
         if (pulse.hitIds.has(source.id)) {
           continue;
@@ -715,6 +744,7 @@
             const firstMap = !source.mapped;
             source.mapped = true;
             source.revealTimer = 2.6; // Brief heat signature reveal
+            pulse.mappedAny = true;
 
             const node = gameState.bolometerNodes.find((n) => n.id === source.nodeId);
             if (node) {
@@ -722,14 +752,51 @@
               node.flashTimer = 1.2;
             }
             if (firstMap) {
-              gameState.score += 25;
+              if (pulse.rebounded) {
+                gameState.score += 45;
+                gameState.indirectRebounds += 1;
+                gameState.objectiveNoticeText = 'INDIRECT REBOUND BONUS (+45 SCORE)';
+                gameState.objectiveNoticeColor = '#34d399';
+              } else {
+                gameState.score += 25;
+                gameState.objectiveNoticeText = 'HEAT SOURCE MAPPED (+25 SCORE)';
+                gameState.objectiveNoticeColor = '#22d3ee';
+              }
+              gameState.objectiveNoticeTimer = 1.8;
             }
           }
         }
       }
 
       if (pulse.radius >= pulse.maxRadius) {
+        if (!pulse.mappedAny) {
+          gameState.wastedShots += 1;
+          gameState.score = Math.max(0, gameState.score - 5);
+          gameState.objectiveNoticeText = 'WASTED PULSE (-5 SCORE)';
+          gameState.objectiveNoticeColor = '#f59e0b';
+          gameState.objectiveNoticeTimer = 1.4;
+        }
         gameState.activePulses.splice(i, 1);
+      }
+    }
+
+    // Advance level when all heat sources are mapped
+    const allMapped = gameState.heatSources.every((s) => s.mapped);
+    if (allMapped) {
+      gameState.level += 1;
+      gameState.score += 50;
+      gameState.pulsesRemaining = gameState.maxPulses;
+      gameState.objectiveNoticeText = `LEVEL ${gameState.level}! OBJECTIVE BONUS (+50 SCORE)`;
+      gameState.objectiveNoticeColor = '#fef08a';
+      gameState.objectiveNoticeTimer = 2.4;
+
+      for (const s of gameState.heatSources) {
+        s.mapped = false;
+        s.revealTimer = 0;
+      }
+      for (const n of gameState.bolometerNodes) {
+        n.mapped = false;
+        n.flashTimer = 1.0;
       }
     }
   }
@@ -2002,18 +2069,21 @@
     ctx.roundRect(meterX, meterY, fillW, meterH, 6);
     ctx.fill();
 
-    // Score & health summary
+    // Score, level, pulses & health summary
     ctx.fillStyle = COLORS.textPrimary;
     ctx.fillText(
-      `SCORE: ${String(gameState.score).padStart(4, '0')}   HP: ${gameState.player.health}/${gameState.player.maxHealth}   FPS: ${hud.fps}`,
+      `SCORE:${String(gameState.score).padStart(4, '0')}  LVL:${gameState.level}  PULSES:${gameState.pulsesRemaining}/${gameState.maxPulses}  HP:${gameState.player.health}`,
       barX + 14,
       barY + 72
     );
 
-    // Bottom status strip
-    // Top-right Bolometer Array status panel (clear of corner controls)
-    const bolW = 210;
-    const bolH = 88;
+    // Top-right Bolometer Array & Objective Progress panel
+    const mappedCount = gameState.heatSources.filter((s) => s.mapped).length;
+    const totalSources = gameState.heatSources.length;
+    const objPct = totalSources > 0 ? mappedCount / totalSources : 0;
+
+    const bolW = 224;
+    const bolH = 112;
     const bolX = WORLD.width - 56 - bolW;
     const bolY = 56;
     ctx.fillStyle = COLORS.hudBg;
@@ -2027,9 +2097,14 @@
     ctx.textAlign = 'left';
     ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
     ctx.fillStyle = COLORS.textPrimary;
-    ctx.fillText('BOLOMETER ARRAY', bolX + 12, bolY + 20);
+    ctx.fillText('BOLOMETER & OBJECTIVE', bolX + 12, bolY + 20);
 
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = mappedCount > 0 ? '#34d399' : COLORS.textMuted;
+    ctx.fillText(`MAPPED ${mappedCount}/${totalSources}`, bolX + bolW - 12, bolY + 20);
+    ctx.textAlign = 'left';
+
     gameState.bolometerNodes.forEach((node, idx) => {
       const ny = bolY + 40 + idx * 18;
       const isFlashing = node.flashTimer > 0;
@@ -2043,10 +2118,20 @@
 
       ctx.textAlign = 'right';
       ctx.fillStyle = node.mapped ? '#34d399' : COLORS.textMuted;
-      ctx.fillText(node.mapped ? 'MAPPED' : 'UNMAPPED', bolX + bolW - 12, ny);
+      ctx.fillText(node.mapped ? 'ACTIVE' : 'UNMAPPED', bolX + bolW - 12, ny);
       ctx.textAlign = 'left';
     });
 
+    // Objective progress bar
+    const progX = bolX + 12;
+    const progY = bolY + 92;
+    const progW = bolW - 24;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(progX, progY, progW, 8);
+    ctx.fillStyle = '#34d399';
+    ctx.fillRect(progX, progY, progW * objPct, 8);
+
+    // Bottom status strip
     const footerY = WORLD.height - 62;
     ctx.fillStyle = COLORS.hudBg;
     ctx.strokeStyle = COLORS.hudBorder;
@@ -2060,12 +2145,16 @@
     ctx.fillText(`INPUT: ${hud.lastInputLabel}`, 72, footerY + 5);
 
     ctx.textAlign = 'center';
-    ctx.fillStyle = gameState.warpNoticeTimer > 0 ? '#fb7185' : COLORS.textMuted;
-    ctx.fillText(
-      gameState.warpNoticeTimer > 0 ? 'WARP THREAD PENALTY (-10 SCORE / -15 ENERGY)' : hud.statusBanner,
-      WORLD.width * 0.5,
-      footerY + 5
-    );
+    if (gameState.objectiveNoticeTimer > 0) {
+      ctx.fillStyle = gameState.objectiveNoticeColor;
+      ctx.fillText(gameState.objectiveNoticeText, WORLD.width * 0.5, footerY + 5);
+    } else if (gameState.warpNoticeTimer > 0) {
+      ctx.fillStyle = '#fb7185';
+      ctx.fillText('WARP THREAD PENALTY (-10 SCORE / -15 ENERGY)', WORLD.width * 0.5, footerY + 5);
+    } else {
+      ctx.fillStyle = COLORS.textMuted;
+      ctx.fillText(hud.statusBanner, WORLD.width * 0.5, footerY + 5);
+    }
 
     ctx.textAlign = 'right';
     ctx.fillStyle = COLORS.textMuted;
