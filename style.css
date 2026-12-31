@@ -193,6 +193,58 @@ body {
   background: rgba(15, 23, 42, 0.95);
 }
 
+.level-select {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 1.4rem;
+}
+
+.level-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.level-btn.is-active {
+  border-color: var(--accent-cyan);
+  background: rgba(8, 145, 178, 0.35);
+  color: #f8fafc;
+}
+
+.title-actions {
+  margin-top: 0.25rem;
+}
+
+.howto-list {
+  margin: 0 0 1.5rem;
+  padding-left: 1.2rem;
+  text-align: left;
+  display: grid;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+  line-height: 1.48;
+  color: #cbd5e1;
+}
+
+.howto-list strong {
+  color: #f8fafc;
+}
+
+.howto-list kbd,
+.howto-list code {
+  padding: 0.1rem 0.38rem;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: var(--accent-cyan);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8em;
+}
+
 @media (max-width: 640px) {
   .overlay-panel {
     padding: 1.5rem 1.25rem;

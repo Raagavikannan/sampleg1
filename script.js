@@ -102,13 +102,70 @@
   const ui = {
     overlay: document.getElementById('ui-overlay'),
     panelTitle: document.getElementById('panel-title'),
+    panelHowto: document.getElementById('panel-howto'),
     panelPaused: document.getElementById('panel-paused'),
     btnStart: document.getElementById('btn-start'),
+    btnHowto: document.getElementById('btn-howto'),
+    btnHowtoBack: document.getElementById('btn-howto-back'),
+    btnSound: document.getElementById('btn-sound'),
+    btnSoundTitle: document.getElementById('btn-sound-title'),
     btnResume: document.getElementById('btn-resume'),
     btnRestartPause: document.getElementById('btn-restart-pause'),
     btnTogglePause: document.getElementById('btn-toggle-pause'),
     btnReset: document.getElementById('btn-reset'),
+    levelButtons: Array.from(document.querySelectorAll('.level-btn')),
   };
+
+  /* Lightweight Web Audio synth (no external audio files required) */
+  let soundEnabled = true;
+  let audioCtx = null;
+
+  function playTone(freq, duration = 0.1, type = 'sine', gainPeak = 0.08) {
+    if (!soundEnabled) return;
+    try {
+      if (!audioCtx) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return;
+        audioCtx = new AudioContextClass();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      gain.gain.setValueAtTime(gainPeak, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    } catch {
+      // Ignore audio errors on restricted devices/browsers
+    }
+  }
+
+  function syncSoundButtons() {
+    const label = soundEnabled ? 'Sound: On' : 'Sound: Off';
+    if (ui.btnSound) {
+      ui.btnSound.textContent = label;
+      ui.btnSound.setAttribute('aria-pressed', String(soundEnabled));
+    }
+    if (ui.btnSoundTitle) {
+      ui.btnSoundTitle.textContent = label;
+      ui.btnSoundTitle.setAttribute('aria-pressed', String(soundEnabled));
+    }
+  }
+
+  function toggleSound() {
+    soundEnabled = !soundEnabled;
+    syncSoundButtons();
+    if (soundEnabled) playTone(520, 0.08, 'triangle', 0.06);
+  }
+
+  let selectedStartLevel = 1;
+  let showingHowto = false;
 
   /* =========================================================================
    * 3. Viewport Metrics & Coordinate Mapping
@@ -272,7 +329,38 @@
     canvas.addEventListener('wheel', handleWheel, { passive: true });
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
-    ui.btnStart.addEventListener('click', () => setGameMode(GAME_MODES.PLAYING));
+    ui.btnStart.addEventListener('click', () => {
+      showingHowto = false;
+      gameState.level = selectedStartLevel;
+      setGameMode(GAME_MODES.PLAYING);
+      playTone(440, 0.12, 'triangle', 0.07);
+    });
+    if (ui.btnHowto) {
+      ui.btnHowto.addEventListener('click', () => {
+        showingHowto = true;
+        syncOverlayUI();
+      });
+    }
+    if (ui.btnHowtoBack) {
+      ui.btnHowtoBack.addEventListener('click', () => {
+        showingHowto = false;
+        syncOverlayUI();
+      });
+    }
+    if (ui.btnSound) ui.btnSound.addEventListener('click', toggleSound);
+    if (ui.btnSoundTitle) ui.btnSoundTitle.addEventListener('click', toggleSound);
+
+    for (const btn of ui.levelButtons) {
+      btn.addEventListener('click', () => {
+        selectedStartLevel = Number(btn.dataset.level) || 1;
+        gameState.level = selectedStartLevel;
+        for (const other of ui.levelButtons) {
+          other.classList.toggle('is-active', other === btn);
+        }
+        playTone(340 + selectedStartLevel * 60, 0.07, 'sine', 0.05);
+      });
+    }
+
     ui.btnResume.addEventListener('click', () => setGameMode(GAME_MODES.PLAYING));
     ui.btnRestartPause.addEventListener('click', () => {
       resetGameState();
@@ -521,11 +609,15 @@
     const isPaused = gameState.mode === GAME_MODES.PAUSED;
 
     ui.overlay.classList.toggle('is-visible', isTitle || isPaused);
-    ui.panelTitle.classList.toggle('is-hidden', !isTitle);
+    ui.panelTitle.classList.toggle('is-hidden', !isTitle || showingHowto);
+    if (ui.panelHowto) {
+      ui.panelHowto.classList.toggle('is-hidden', !isTitle || !showingHowto);
+    }
     ui.panelPaused.classList.toggle('is-hidden', !isPaused);
 
     ui.btnTogglePause.textContent = isPaused ? 'Resume' : 'Pause';
     ui.btnTogglePause.disabled = isTitle;
+    syncSoundButtons();
   }
 
   /* =========================================================================
@@ -591,6 +683,7 @@
     if ((inputState.keysPressed.has('Space') || inputState.mouse.clicked) && gameState.pulsesRemaining > 0) {
       player.pulseTimer = 0.4;
       gameState.pulsesRemaining -= 1;
+      playTone(620, 0.11, 'sine', 0.06);
       gameState.activePulses.push({
         x: player.x,
         y: player.y,
@@ -692,6 +785,7 @@
         gameState.objectiveNoticeText = 'THREAD COLLISION (-10 SCORE / -15 ENERGY)';
         gameState.objectiveNoticeColor = '#fb7185';
         gameState.objectiveNoticeTimer = 1.8;
+        playTone(140, 0.22, 'sawtooth', 0.07);
       }
     }
   }
@@ -757,10 +851,12 @@
                 gameState.indirectRebounds += 1;
                 gameState.objectiveNoticeText = 'INDIRECT REBOUND BONUS (+45 SCORE)';
                 gameState.objectiveNoticeColor = '#34d399';
+                playTone(780, 0.16, 'triangle', 0.08);
               } else {
                 gameState.score += 25;
                 gameState.objectiveNoticeText = 'HEAT SOURCE MAPPED (+25 SCORE)';
                 gameState.objectiveNoticeColor = '#22d3ee';
+                playTone(540, 0.12, 'triangle', 0.07);
               }
               gameState.objectiveNoticeTimer = 1.8;
             }

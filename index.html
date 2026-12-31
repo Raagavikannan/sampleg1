@@ -20,20 +20,41 @@
     <!-- Minimal floating UI overlay driven by central game state -->
     <div id="ui-overlay" class="ui-overlay is-visible" aria-live="polite">
       <section id="panel-title" class="overlay-panel">
-        <p class="eyebrow">2D HTML5 Canvas Scaffold</p>
+        <p class="eyebrow">2D HTML5 Canvas Action Game</p>
         <h1>Dynamo Gyroscope</h1>
         <p class="subtitle">
-          Core loop, responsive viewport, input handlers, and placeholder systems ready for full physics.
+          Stabilize the turbine pit, aim pulses for indirect rebounds, map hidden heat sources, and avoid active warp threads.
         </p>
-        <div class="controls-legend">
-          <span><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</span>
-          <span><kbd>Q</kbd> / <kbd>E</kbd> Gyro Spin</span>
-          <span><kbd>Space</kbd> Pulse</span>
-          <span><kbd>Mouse</kbd> Aim / Click</span>
-          <span><kbd>P</kbd> Pause</span>
-          <span><kbd>R</kbd> Reset</span>
+
+        <div class="level-select" role="group" aria-label="Select starting level">
+          <span class="level-label">Level Select</span>
+          <div class="button-row">
+            <button class="chip-btn level-btn is-active" type="button" data-level="1">Level 1</button>
+            <button class="chip-btn level-btn" type="button" data-level="2">Level 2</button>
+            <button class="chip-btn level-btn" type="button" data-level="3">Level 3</button>
+          </div>
         </div>
-        <button id="btn-start" class="action-btn" type="button">Start Prototype</button>
+
+        <div class="button-row title-actions">
+          <button id="btn-start" class="action-btn" type="button">Play</button>
+          <button id="btn-howto" class="action-btn secondary" type="button">How to Play</button>
+          <button id="btn-sound-title" class="action-btn secondary" type="button" aria-pressed="true">Sound: On</button>
+        </div>
+      </section>
+
+      <section id="panel-howto" class="overlay-panel is-hidden">
+        <p class="eyebrow">Field Manual</p>
+        <h2>How to Play</h2>
+        <ul class="howto-list">
+          <li><strong>Aiming &amp; Gimbal Rings:</strong> Use <kbd>WASD</kbd> / <kbd>Arrows</kbd> to move and steer gimbal rings. Hold Left Click for fine aim, Right Click to re-center, and <kbd>Q</kbd>/<kbd>E</kbd> or wheel for flywheel RPM.</li>
+          <li><strong>Firing Pulses:</strong> Press <kbd>Space</kbd> or click to emit an expanding scan pulse. Pulses are limited each level — wasted pulses deduct <code>-5</code> score.</li>
+          <li><strong>Indirect Bumper Rebounds:</strong> Bounce a pulse wavefront off the arena walls before reaching a hidden heat source for an indirect rebound bonus (<code>+45</code> score vs <code>+25</code> direct).</li>
+          <li><strong>Mapping Heat Sources:</strong> Hidden sources never show before a hit. Clear paths reveal a brief heat signature and switch the matching <strong>Bolometer Node</strong> to <code>ACTIVE</code>.</li>
+          <li><strong>Avoiding Warp Threads:</strong> Safe threads are calm dashed slate lines. Active magenta/crimson threads crackle, block pulse paths, and penalize score, energy, and HP on contact.</li>
+        </ul>
+        <div class="button-row">
+          <button id="btn-howto-back" class="action-btn" type="button">Back to Title</button>
+        </div>
       </section>
 
       <section id="panel-paused" class="overlay-panel is-hidden">
@@ -47,6 +68,7 @@
     </div>
 
     <div class="corner-controls" aria-label="Quick controls">
+      <button id="btn-sound" class="chip-btn" type="button" aria-pressed="true" title="Toggle sound">Sound: On</button>
       <button id="btn-toggle-pause" class="chip-btn" type="button" title="Pause or resume (P)">Pause</button>
       <button id="btn-reset" class="chip-btn" type="button" title="Reset game state (R)">Reset</button>
     </div>
