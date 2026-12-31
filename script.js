@@ -2313,6 +2313,121 @@
     }
   }
 
+  function reflectVector(dx, dy, nx, ny) {
+    const dot = dx * nx + dy * ny;
+    return { dx: dx - 2 * dot * nx, dy: dy - 2 * dot * ny };
+  }
+
+  /**
+   * Trace a consistent multi-bounce aim ray from the player along facingAngle,
+   * reflecting off inner arena walls and angled bumper plates.
+   * Stops on active warp threads without revealing hidden heat sources.
+   */
+  function traceAimRay(startX, startY, angle, maxBounces) {
+    const segments = [];
+    let ox = startX;
+    let oy = startY;
+    let dx = Math.cos(angle);
+    let dy = Math.sin(angle);
+    let remainingLen = 460;
+
+    const minX = WORLD.padding;
+    const maxX = WORLD.width - WORLD.padding;
+    const minY = WORLD.padding;
+    const maxY = WORLD.height - WORLD.padding;
+
+    for (let b = 0; b <= maxBounces && remainingLen > 8; b += 1) {
+      let bestT = remainingLen;
+      let hitNormal = null;
+
+      // Arena wall intersections
+      if (dx < -0.0001) {
+        const t = (minX - ox) / dx;
+        if (t > 2 && t < bestT) { bestT = t; hitNormal = { x: 1, y: 0 }; }
+      } else if (dx > 0.0001) {
+        const t = (maxX - ox) / dx;
+        if (t > 2 && t < bestT) { bestT = t; hitNormal = { x: -1, y: 0 }; }
+      }
+      if (dy < -0.0001) {
+        const t = (minY - oy) / dy;
+        if (t > 2 && t < bestT) { bestT = t; hitNormal = { x: 0, y: 1 }; }
+      } else if (dy > 0.0001) {
+        const t = (maxY - oy) / dy;
+        if (t > 2 && t < bestT) { bestT = t; hitNormal = { x: 0, y: -1 }; }
+      }
+
+      // Angled bumper segment intersections
+      for (const bumper of gameState.bumpers) {
+        const rad = (bumper.angleDeg * Math.PI) / 180;
+        const hw = bumper.length * 0.5;
+        const bx1 = bumper.x - Math.cos(rad) * hw;
+        const by1 = bumper.y - Math.sin(rad) * hw;
+        const bx2 = bumper.x + Math.cos(rad) * hw;
+        const by2 = bumper.y + Math.sin(rad) * hw;
+
+        const sx = bx2 - bx1;
+        const sy = by2 - by1;
+        const denom = dx * sy - dy * sx;
+        if (Math.abs(denom) < 0.0001) continue;
+        const t = ((bx1 - ox) * sy - (by1 - oy) * sx) / denom;
+        const u = ((bx1 - ox) * dy - (by1 - oy) * dx) / denom;
+        if (t > 2 && t < bestT && u >= 0 && u <= 1) {
+          bestT = t;
+          let nx = -sy / bumper.length;
+          let ny = sx / bumper.length;
+          if (dx * nx + dy * ny > 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+          hitNormal = { x: nx, y: ny };
+        }
+      }
+
+      const ex = ox + dx * bestT;
+      const ey = oy + dy * bestT;
+      segments.push({ x1: ox, y1: oy, x2: ex, y2: ey, bounce: b });
+      remainingLen -= bestT;
+
+      if (!hitNormal) break;
+      const reflected = reflectVector(dx, dy, hitNormal.x, hitNormal.y);
+      dx = reflected.dx;
+      dy = reflected.dy;
+      ox = ex + hitNormal.x * 1.5;
+      oy = ey + hitNormal.y * 1.5;
+    }
+
+    return segments;
+  }
+
+  function drawAimPreview() {
+    if (gameState.mode !== GAME_MODES.PLAYING || !inputState.mouse.inside) {
+      return;
+    }
+    const maxBounces = gameState.level === 1 ? 2 : gameState.level === 2 ? 1 : 0;
+    const segments = traceAimRay(
+      gameState.player.x,
+      gameState.player.y,
+      gameState.player.facingAngle,
+      maxBounces
+    );
+
+    ctx.save();
+    ctx.setLineDash([5, 6]);
+    for (const seg of segments) {
+      const alpha = gameState.level === 1 ? 0.55 - seg.bounce * 0.14 : gameState.level === 2 ? 0.34 - seg.bounce * 0.12 : 0.22;
+      ctx.strokeStyle = seg.bounce === 0
+        ? `rgba(34, 211, 238, ${Math.max(0.1, alpha).toFixed(2)})`
+        : `rgba(245, 158, 11, ${Math.max(0.1, alpha).toFixed(2)})`;
+      ctx.lineWidth = seg.bounce === 0 ? 1.8 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   function drawActivePulses() {
     ctx.save();
     for (const pulse of gameState.activePulses) {
@@ -2581,6 +2696,7 @@
     drawWarpThreads();
     drawHazards();
     drawEnergyTokens();
+    drawAimPreview();
     drawActivePulses();
     drawHeatSignatures();
     drawPlayer();
