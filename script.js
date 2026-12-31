@@ -49,6 +49,14 @@
     // Gameplay entities (high contrast against pit background)
     playerBody: '#22d3ee',
     playerCore: '#e0f2fe',
+    playerSuit: '#0e7490',
+    playerSuitDark: '#164e63',
+    tokenOuter: '#34d399',
+    tokenInner: '#d1fae5',
+    tokenGlow: 'rgba(52, 211, 153, 0.28)',
+    hitboxPlayer: 'rgba(34, 211, 238, 0.55)',
+    hitboxToken: 'rgba(52, 211, 153, 0.55)',
+    hitboxHazard: 'rgba(244, 63, 94, 0.5)',
     gyroBrass: '#f59e0b',
     gyroCopper: '#d97706',
     gyroGlow: 'rgba(34, 211, 238, 0.25)',
@@ -194,6 +202,8 @@
       togglePause();
     } else if (code === 'KeyR') {
       resetGameState({ keepMode: true });
+    } else if (code === 'KeyB') {
+      gameState.showHitboxes = !gameState.showHitboxes;
     } else if (code === 'Enter' && gameState.mode === GAME_MODES.TITLE) {
       setGameMode(GAME_MODES.PLAYING);
     }
@@ -268,14 +278,32 @@
   function createPlayer() {
     return {
       x: 240,
-      y: 476,
-      radius: 20,
-      previewSpeed: 220, // Placeholder direct movement speed (no physics yet).
+      y: 472,
+      // Explicit rectangular collision bounds (center-anchored)
+      width: 28,
+      height: 44,
+      radius: 20, // Kept for backward compatibility
+      previewSpeed: 240, // Lightweight controllable speed (full physics TBD)
+      moveX: 0,
+      moveY: 0,
+      facing: 1, // 1 = right, -1 = left
       facingAngle: 0,
+      animState: 'idle', // 'idle' | 'run'
+      animTime: 0,
       pulseTimer: 0,
       health: 3,
       maxHealth: 3,
     };
+  }
+
+  function createEnergyTokens() {
+    return [
+      { id: 'tok-1', x: 260, y: 458, baseY: 458, radius: 13, value: 10, phase: 0.0, collected: false, respawnTimer: 0 },
+      { id: 'tok-2', x: 342, y: 232, baseY: 232, radius: 13, value: 15, phase: 1.1, collected: false, respawnTimer: 0 },
+      { id: 'tok-3', x: 640, y: 548, baseY: 548, radius: 13, value: 10, phase: 2.2, collected: false, respawnTimer: 0 },
+      { id: 'tok-4', x: 938, y: 232, baseY: 232, radius: 13, value: 15, phase: 3.3, collected: false, respawnTimer: 0 },
+      { id: 'tok-5', x: 1020, y: 458, baseY: 458, radius: 13, value: 10, phase: 4.4, collected: false, respawnTimer: 0 },
+    ];
   }
 
   function createGyroscope() {
@@ -381,10 +409,13 @@
       score: 0,
       energy: 45,
       maxEnergy: 100,
+      tokensCollected: 0,
+      showHitboxes: true,
       player: createPlayer(),
       gyroscope: createGyroscope(),
       platforms: createPlatforms(),
       hazards: createHazards(),
+      tokens: createEnergyTokens(),
       hud: createHudState(),
       environment: createEnvironment(),
     };
@@ -461,11 +492,27 @@
     const moveX = (isKeyHeld('KeyD', 'ArrowRight') ? 1 : 0) - (isKeyHeld('KeyA', 'ArrowLeft') ? 1 : 0);
     const moveY = (isKeyHeld('KeyS', 'ArrowDown') ? 1 : 0) - (isKeyHeld('KeyW', 'ArrowUp') ? 1 : 0);
 
-    // Simple visual-only displacement for testing input responsiveness.
-    player.x = clamp(player.x + moveX * player.previewSpeed * dt, WORLD.padding + player.radius, WORLD.width - WORLD.padding - player.radius);
-    player.y = clamp(player.y + moveY * player.previewSpeed * dt, WORLD.padding + player.radius, WORLD.height - WORLD.padding - player.radius);
+    player.moveX = moveX;
+    player.moveY = moveY;
 
-    // Face toward the mouse cursor when it is inside the viewport.
+    // Normalize diagonal speed so movement feels consistent in all directions.
+    const length = Math.hypot(moveX, moveY);
+    const nx = length > 0 ? moveX / length : 0;
+    const ny = length > 0 ? moveY / length : 0;
+
+    const halfW = player.width * 0.5;
+    const halfH = player.height * 0.5;
+    player.x = clamp(player.x + nx * player.previewSpeed * dt, WORLD.padding + halfW, WORLD.width - WORLD.padding - halfW);
+    player.y = clamp(player.y + ny * player.previewSpeed * dt, WORLD.padding + halfH, WORLD.height - WORLD.padding - halfH);
+
+    // Track facing direction and idle/run animation state
+    if (moveX !== 0) {
+      player.facing = moveX > 0 ? 1 : -1;
+    }
+    player.animState = length > 0 ? 'run' : 'idle';
+    player.animTime += dt * (player.animState === 'run' ? 11.5 : 3.2);
+
+    // Face aim indicator toward the mouse cursor when it is inside the viewport.
     if (inputState.mouse.inside) {
       player.facingAngle = Math.atan2(inputState.mouse.y - player.y, inputState.mouse.x - player.x);
     }
@@ -474,6 +521,44 @@
       player.pulseTimer = 0.4;
     } else if (player.pulseTimer > 0) {
       player.pulseTimer = Math.max(0, player.pulseTimer - dt);
+    }
+  }
+
+  /**
+   * Lightweight energy token bobbing, respawn, and simple AABB-vs-circle pickup.
+   */
+  function updateEnergyTokens(dt) {
+    const player = gameState.player;
+    const halfW = player.width * 0.5;
+    const halfH = player.height * 0.5;
+
+    for (const token of gameState.tokens) {
+      if (token.collected) {
+        token.respawnTimer -= dt;
+        if (token.respawnTimer <= 0) {
+          token.collected = false;
+        }
+        continue;
+      }
+
+      token.y = token.baseY + Math.sin(gameState.elapsedTime * 3.1 + token.phase) * 6;
+
+      if (gameState.mode !== GAME_MODES.PLAYING) {
+        continue;
+      }
+
+      // Closest point on player collision box to token circle center
+      const closestX = clamp(token.x, player.x - halfW, player.x + halfW);
+      const closestY = clamp(token.y, player.y - halfH, player.y + halfH);
+      const distSq = (token.x - closestX) ** 2 + (token.y - closestY) ** 2;
+
+      if (distSq <= token.radius ** 2) {
+        token.collected = true;
+        token.respawnTimer = 4.5;
+        gameState.tokensCollected += 1;
+        gameState.score += token.value;
+        gameState.energy = clamp(gameState.energy + 8, 0, gameState.maxEnergy);
+      }
     }
   }
 
@@ -1082,17 +1167,97 @@
       ctx.fillStyle = hazard.active ? '#fda4af' : COLORS.textMuted;
       ctx.fillText(hazard.label, 0, hazard.radius + 16);
 
+      if (gameState.showHitboxes) {
+        ctx.strokeStyle = COLORS.hitboxHazard;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, hazard.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  function drawEnergyTokens() {
+    for (const token of gameState.tokens) {
+      if (token.collected) {
+        // Subtle dashed ghost outline showing respawn spot
+        ctx.save();
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.28)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(token.x, token.baseY, token.radius * 0.75, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(token.x, token.y);
+
+      // Soft emerald halo (distinct from red hazards and amber dynamo)
+      ctx.fillStyle = COLORS.tokenGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, token.radius * 1.65, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rotating hexagonal energy crystal
+      ctx.save();
+      ctx.rotate(gameState.elapsedTime * 1.6 + token.phase);
+      ctx.fillStyle = COLORS.tokenOuter;
+      ctx.strokeStyle = COLORS.tokenInner;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const angle = (i / 6) * Math.PI * 2;
+        const px = Math.cos(angle) * (token.radius * 0.92);
+        const py = Math.sin(angle) * (token.radius * 0.92);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Bright core diamond
+      ctx.fillStyle = COLORS.tokenInner;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Clear circular collision bound
+      if (gameState.showHitboxes) {
+        ctx.strokeStyle = COLORS.hitboxToken;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, token.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
       ctx.restore();
     }
   }
 
   function drawPlayer() {
     const player = gameState.player;
+    const isRunning = player.animState === 'run';
+    const stride = isRunning ? Math.sin(player.animTime) : 0;
+    const bob = isRunning
+      ? Math.abs(Math.sin(player.animTime)) * -3
+      : Math.sin(player.animTime) * 1.8;
+    const lean = isRunning ? 0.12 : 0;
 
     ctx.save();
     ctx.translate(player.x, player.y);
 
-    // Placeholder pulse ring triggered by Space or Click
+    // Pulse ring triggered by Space or Click
     if (player.pulseTimer > 0) {
       const progress = 1 - player.pulseTimer / 0.4;
       const ringRadius = player.radius + progress * 48;
@@ -1103,27 +1268,100 @@
       ctx.stroke();
     }
 
-    // Player body
-    ctx.fillStyle = COLORS.playerBody;
+    // Subtle ground contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
     ctx.beginPath();
-    ctx.arc(0, 0, player.radius, 0, Math.PI * 2);
+    ctx.ellipse(0, player.height * 0.5 - 2, 12, 4, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Inner core
+    // Articulated character sprite (flipped by facing direction)
+    ctx.save();
+    ctx.scale(player.facing, 1);
+    ctx.translate(0, bob);
+    ctx.rotate(lean);
+
+    // Back leg
+    ctx.strokeStyle = COLORS.playerSuitDark;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-2, 6);
+    ctx.lineTo(-2 - stride * 9, 19);
+    ctx.stroke();
+
+    // Dynamo backpack cell
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = COLORS.playerBody;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-13, -7, 8, 16, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = COLORS.tokenOuter;
+    ctx.fillRect(-11, -3, 4, 8);
+
+    // Torso
+    ctx.fillStyle = COLORS.playerSuit;
+    ctx.beginPath();
+    ctx.roundRect(-7, -9, 14, 19, 4);
+    ctx.fill();
+
+    // Chest energy core
     ctx.fillStyle = COLORS.playerCore;
     ctx.beginPath();
-    ctx.arc(0, 0, player.radius * 0.45, 0, Math.PI * 2);
+    ctx.arc(1, -1, 3, 0, Math.PI * 2);
     ctx.fill();
 
-    // Aim direction tick
-    ctx.rotate(player.facingAngle);
+    // Front leg
+    ctx.strokeStyle = COLORS.playerBody;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(2, 6);
+    ctx.lineTo(2 + stride * 9, 19);
+    ctx.stroke();
+
+    // Front arm
+    ctx.strokeStyle = COLORS.playerCore;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(2, -4);
+    ctx.lineTo(7 - stride * 7, 5);
+    ctx.stroke();
+
+    // Head / helmet
+    ctx.fillStyle = COLORS.playerCore;
+    ctx.beginPath();
+    ctx.arc(1, -15, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Visor
     ctx.fillStyle = COLORS.accentAmber;
     ctx.beginPath();
-    ctx.moveTo(player.radius + 10, 0);
-    ctx.lineTo(player.radius - 2, -6);
-    ctx.lineTo(player.radius - 2, 6);
+    ctx.roundRect(1, -18, 7.5, 4.5, 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Aim direction tick (subtle amber caret)
+    ctx.save();
+    ctx.rotate(player.facingAngle);
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+    ctx.beginPath();
+    ctx.moveTo(player.width * 0.5 + 11, 0);
+    ctx.lineTo(player.width * 0.5 + 3, -4);
+    ctx.lineTo(player.width * 0.5 + 3, 4);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
+
+    // Clear rectangular collision bound (toggle with B)
+    if (gameState.showHitboxes) {
+      ctx.strokeStyle = COLORS.hitboxPlayer;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(-player.width * 0.5, -player.height * 0.5, player.width, player.height);
+      ctx.setLineDash([]);
+    }
 
     ctx.restore();
   }
@@ -1223,6 +1461,7 @@
     drawPlatforms();
     drawGyroscope();
     drawHazards();
+    drawEnergyTokens();
     drawPlayer();
     drawHud();
 
@@ -1252,6 +1491,7 @@
 
     updatePlatformsPlaceholder();
     updateHazardsPlaceholder();
+    updateEnergyTokens(dt);
     updateEnvironment(dt);
     updateHudPlaceholder(dt);
   }
