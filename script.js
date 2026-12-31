@@ -606,6 +606,15 @@
       activePulses: [],
       hud: createHudState(),
       environment: createEnvironment(),
+      tutorial: {
+        active: level === 1,
+        aimed: false,
+        fired: false,
+        bumperRebound: false,
+        completed: false,
+        missHint: '',
+        missHintTimer: 0,
+      },
     };
   }
 
@@ -620,6 +629,17 @@
     gameState.activePulses = [];
     for (const thread of gameState.warpThreads) {
       thread.active = level > 1;
+    }
+    if (gameState.tutorial) {
+      gameState.tutorial.active = level === 1;
+      if (level === 1) {
+        gameState.tutorial.aimed = false;
+        gameState.tutorial.fired = false;
+        gameState.tutorial.bumperRebound = false;
+        gameState.tutorial.completed = false;
+        gameState.tutorial.missHint = '';
+        gameState.tutorial.missHintTimer = 0;
+      }
     }
   }
 
@@ -719,11 +739,17 @@
     // Face aim indicator toward the mouse cursor when it is inside the viewport.
     if (inputState.mouse.inside) {
       player.facingAngle = Math.atan2(inputState.mouse.y - player.y, inputState.mouse.x - player.x);
+      if (gameState.tutorial && gameState.tutorial.active && (Math.abs(moveX) > 0 || Math.abs(moveY) > 0 || inputState.mouse.inside)) {
+        gameState.tutorial.aimed = true;
+      }
     }
 
     if ((inputState.keysPressed.has('Space') || inputState.mouse.clicked) && gameState.pulsesRemaining > 0) {
       player.pulseTimer = 0.4;
       gameState.pulsesRemaining -= 1;
+      if (gameState.tutorial && gameState.tutorial.active) {
+        gameState.tutorial.fired = true;
+      }
       playTone(620, 0.11, 'sine', 0.06);
       gameState.activePulses.push({
         x: player.x,
@@ -871,6 +897,9 @@
         if (distB <= pulse.radius + bumper.length * 0.35 && distB >= prevRadius - bumper.length * 0.35) {
           pulse.rebounded = true;
           bumper.hitFlash = 0.35;
+          if (gameState.tutorial && gameState.tutorial.active) {
+            gameState.tutorial.bumperRebound = true;
+          }
         }
       }
 
@@ -928,20 +957,38 @@
           gameState.objectiveNoticeText = 'WASTED PULSE (-5 SCORE)';
           gameState.objectiveNoticeColor = '#f59e0b';
           gameState.objectiveNoticeTimer = 1.4;
+
+          if (gameState.tutorial && gameState.tutorial.active && !gameState.tutorial.completed) {
+            gameState.tutorial.missHint = !gameState.tutorial.bumperRebound
+              ? 'HINT: Fire near a cyan angled bumper for a rebound!'
+              : 'HINT: Move closer to the upper-left or upper-right corner and pulse.';
+            gameState.tutorial.missHintTimer = 3.2;
+          }
         }
         gameState.activePulses.splice(i, 1);
       }
     }
 
+    if (gameState.tutorial && gameState.tutorial.missHintTimer > 0) {
+      gameState.tutorial.missHintTimer = Math.max(0, gameState.tutorial.missHintTimer - dt);
+    }
+
     // Advance level when all heat sources are mapped
     const allMapped = gameState.heatSources.every((s) => s.mapped);
     if (allMapped) {
+      const wasTutorial = gameState.level === 1 && gameState.tutorial && gameState.tutorial.active;
       const nextLevel = gameState.level + 1;
       gameState.score += 50;
       loadLevel(nextLevel);
-      gameState.objectiveNoticeText = `LEVEL ${nextLevel}! OBJECTIVE BONUS (+50 SCORE)`;
+      if (wasTutorial) {
+        gameState.tutorial.completed = true;
+        gameState.tutorial.active = false;
+        gameState.objectiveNoticeText = 'TUTORIAL COMPLETE! LEVEL 2 UNLOCKED (+50 SCORE)';
+      } else {
+        gameState.objectiveNoticeText = `LEVEL ${nextLevel}! OBJECTIVE BONUS (+50 SCORE)`;
+      }
       gameState.objectiveNoticeColor = '#fef08a';
-      gameState.objectiveNoticeTimer = 2.4;
+      gameState.objectiveNoticeTimer = 2.6;
       playTone(660, 0.2, 'triangle', 0.08);
     }
   }
@@ -2203,6 +2250,60 @@
     }
   }
 
+  function drawTutorialGuide() {
+    const tut = gameState.tutorial;
+    if (!tut || !tut.active || gameState.mode !== GAME_MODES.PLAYING) {
+      return;
+    }
+
+    const mappedCount = gameState.heatSources.filter((s) => s.mapped).length;
+    const total = gameState.heatSources.length;
+    const steps = [
+      { done: tut.aimed, label: 'Aim sensor' },
+      { done: tut.fired, label: 'Fire a pulse' },
+      { done: tut.bumperRebound, label: 'Hit 1 angled bumper' },
+      { done: mappedCount >= total, label: `Map both sources (${mappedCount}/${total})` },
+    ];
+
+    const cardW = 360;
+    const cardH = tut.missHintTimer > 0 ? 78 : 58;
+    const cardX = (WORLD.width - cardW) * 0.5;
+    const cardY = 56;
+
+    ctx.save();
+    ctx.fillStyle = COLORS.hudBg;
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.42)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(cardX, cardY, cardW, cardH, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COLORS.accentAmber;
+    ctx.fillText('LEVEL 1 TUTORIAL', cardX + 12, cardY + 17);
+
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    steps.forEach((step, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const sx = cardX + 12 + col * 176;
+      const sy = cardY + 34 + row * 15;
+      ctx.fillStyle = step.done ? '#34d399' : '#94a3b8';
+      ctx.fillText(`${step.done ? '[x]' : '[ ]'} ${step.label}`, sx, sy);
+    });
+
+    if (tut.missHintTimer > 0 && tut.missHint) {
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(tut.missHint, cardX + cardW * 0.5, cardY + 69);
+    }
+
+    ctx.restore();
+  }
+
   function drawHud() {
     const hud = gameState.hud;
     const barX = 56;
@@ -2366,6 +2467,7 @@
     drawActivePulses();
     drawHeatSignatures();
     drawPlayer();
+    drawTutorialGuide();
     drawHud();
 
     ctx.restore();
