@@ -635,6 +635,8 @@
       maxEnergy: 100,
       pulsesRemaining: 10,
       maxPulses: 10,
+      levelTimer: 0, // 0 = no timer on Level 1 learning chamber
+      scoreMultiplier: 1,
       shotsFired: 0,
       shotsHit: 0,
       indirectRebounds: 0,
@@ -676,6 +678,8 @@
     gameState.level = level;
     gameState.maxPulses = level >= 2 ? 12 : 10;
     gameState.pulsesRemaining = gameState.maxPulses;
+    gameState.levelTimer = level === 1 ? 0 : Math.max(55, 85 - (level - 1) * 10);
+    gameState.scoreMultiplier = 1;
     gameState.shotsFired = 0;
     gameState.shotsHit = 0;
     gameState.bumpers = createBumpers(level);
@@ -742,7 +746,7 @@
         ui.resultEyebrow.textContent = isWin ? `Level ${gameState.level} Cleared` : `Level ${gameState.level} Failed`;
         ui.resultTitle.textContent = isWin
           ? (gameState.level === 1 ? 'Tutorial Complete!' : 'Level Complete!')
-          : 'Out of Pulses';
+          : (gameState.level >= 2 && gameState.levelTimer <= 0 ? 'Time Expired' : 'Out of Pulses');
         ui.resultScore.textContent = String(gameState.score);
         ui.resultAccuracy.textContent = `${acc}%`;
         if (ui.btnResultNext) {
@@ -948,6 +952,7 @@
         gameState.warpPenaltyTimer = 1.1;
         gameState.warpNoticeTimer = 1.6;
         gameState.score = Math.max(0, gameState.score - 10);
+        gameState.scoreMultiplier = 1;
         gameState.energy = Math.max(0, gameState.energy - 15);
         player.health = Math.max(1, player.health - 1);
         gameState.objectiveNoticeText = 'THREAD COLLISION (-10 SCORE / -15 ENERGY)';
@@ -1029,18 +1034,21 @@
             }
             if (firstMap) {
               gameState.shotsHit += 1;
+              const mult = gameState.scoreMultiplier;
+              const basePts = pulse.rebounded ? 45 : 25;
+              const earned = Math.round(basePts * mult);
+              gameState.score += earned;
               if (pulse.rebounded) {
-                gameState.score += 45;
                 gameState.indirectRebounds += 1;
-                gameState.objectiveNoticeText = 'INDIRECT REBOUND BONUS (+45 SCORE)';
+                gameState.objectiveNoticeText = `REBOUND BONUS (+${earned} @ ${mult.toFixed(1)}x)`;
                 gameState.objectiveNoticeColor = '#34d399';
                 playTone(780, 0.16, 'triangle', 0.08);
               } else {
-                gameState.score += 25;
-                gameState.objectiveNoticeText = 'HEAT SOURCE MAPPED (+25 SCORE)';
+                gameState.objectiveNoticeText = `HEAT SOURCE MAPPED (+${earned} @ ${mult.toFixed(1)}x)`;
                 gameState.objectiveNoticeColor = '#22d3ee';
                 playTone(540, 0.12, 'triangle', 0.07);
               }
+              gameState.scoreMultiplier = Math.min(3, gameState.scoreMultiplier + 0.5);
               gameState.objectiveNoticeTimer = 1.8;
             }
           }
@@ -1050,6 +1058,7 @@
       if (pulse.radius >= pulse.maxRadius) {
         if (!pulse.mappedAny) {
           gameState.wastedShots += 1;
+          gameState.scoreMultiplier = 1;
           gameState.score = Math.max(0, gameState.score - 5);
           gameState.objectiveNoticeText = 'WASTED PULSE (-5 SCORE)';
           gameState.objectiveNoticeColor = '#f59e0b';
@@ -1070,6 +1079,11 @@
       gameState.tutorial.missHintTimer = Math.max(0, gameState.tutorial.missHintTimer - dt);
     }
 
+    // Countdown timer on Level 2+
+    if (gameState.mode === GAME_MODES.PLAYING && gameState.level >= 2 && gameState.levelTimer > 0) {
+      gameState.levelTimer = Math.max(0, gameState.levelTimer - dt);
+    }
+
     // Level Win / Lose rules
     const allMapped = gameState.heatSources.every((s) => s.mapped);
     if (gameState.mode === GAME_MODES.PLAYING) {
@@ -1081,7 +1095,10 @@
         gameState.score += 50;
         playTone(660, 0.22, 'triangle', 0.08);
         setGameMode(GAME_MODES.LEVEL_WIN);
-      } else if (gameState.pulsesRemaining === 0 && gameState.activePulses.length === 0) {
+      } else if (
+        (gameState.level >= 2 && gameState.levelTimer <= 0) ||
+        (gameState.pulsesRemaining === 0 && gameState.activePulses.length === 0)
+      ) {
         playTone(150, 0.28, 'sawtooth', 0.08);
         setGameMode(GAME_MODES.LEVEL_LOSE);
       }
@@ -2581,10 +2598,11 @@
     ctx.roundRect(meterX, meterY, fillW, meterH, 6);
     ctx.fill();
 
-    // Score, level, pulses & health summary
+    // Score, level, pulses, timer & multiplier summary
     ctx.fillStyle = COLORS.textPrimary;
+    const timerStr = gameState.level >= 2 ? `  T:${Math.ceil(gameState.levelTimer)}s` : '';
     ctx.fillText(
-      `SCORE:${String(gameState.score).padStart(4, '0')}  LVL:${gameState.level}  PULSES:${gameState.pulsesRemaining}/${gameState.maxPulses}  HP:${gameState.player.health}`,
+      `SCORE:${String(gameState.score).padStart(4, '0')}  LVL:${gameState.level}  P:${gameState.pulsesRemaining}/${gameState.maxPulses}  x${gameState.scoreMultiplier.toFixed(1)}${timerStr}`,
       barX + 14,
       barY + 72
     );
