@@ -13,6 +13,17 @@
     maxDeltaSeconds: 0.05,
   };
 
+  // Tunable simplified gyroscope physics model (easy to balance without breaking gameplay)
+  const GYRO_PHYSICS = {
+    flywheelInertia: 1.25,       // Simplified moment of inertia (I)
+    ringGain: 1.45,              // Torque gain from gimbal tilt/pitch adjustments
+    backupTorqueMax: 42,         // Max automatic backup stabilizer torque
+    torqueSpikeThreshold: 58,    // Visual warning threshold for torque spikes
+    torqueSpikeClamp: 95,        // Hard safety clamp to prevent runaway spin/tilt
+    platformResponseRate: 4.5,   // How quickly platforms respond to net stabilization
+    maxPlatformTiltDeg: 10,      // Visual/playable tilt clamp for floating platforms
+  };
+
   const GAME_MODES = {
     TITLE: 'title',
     PLAYING: 'playing',
@@ -330,6 +341,13 @@
       fineAdjustActive: false,
       atTiltLimit: false,
       atPitchLimit: false,
+      // Simplified angular momentum & backup torque state
+      angularMomentum: 11.8,
+      appliedTorque: 0,
+      backupTorque: 0,
+      totalTorque: 0,
+      torqueSpikeActive: false,
+      torqueSpikeTimer: 0,
       stability: 86,
       charge: 0.45,
       targetTilt: 0,
@@ -338,11 +356,11 @@
 
   function createPlatforms() {
     return [
-      { id: 'plat-base', x: 140, y: 585, width: 1000, height: 28, bobAmp: 0, bobPhase: 0, baseY: 585 },
-      { id: 'plat-west', x: 150, y: 496, width: 220, height: 20, bobAmp: 0, bobPhase: 0.4, baseY: 496 },
-      { id: 'plat-east', x: 910, y: 496, width: 220, height: 20, bobAmp: 0, bobPhase: 1.8, baseY: 496 },
-      { id: 'plat-high-l', x: 250, y: 270, width: 185, height: 18, bobAmp: 5, bobPhase: 0.0, baseY: 270 },
-      { id: 'plat-high-r', x: 845, y: 270, width: 185, height: 18, bobAmp: 5, bobPhase: 3.1, baseY: 270 },
+      { id: 'plat-base', x: 140, y: 585, width: 1000, height: 28, bobAmp: 0, bobPhase: 0, baseY: 585, tiltDeg: 0, stabilization: 1 },
+      { id: 'plat-west', x: 150, y: 496, width: 220, height: 20, bobAmp: 0, bobPhase: 0.4, baseY: 496, tiltDeg: 0, stabilization: 1 },
+      { id: 'plat-east', x: 910, y: 496, width: 220, height: 20, bobAmp: 0, bobPhase: 1.8, baseY: 496, tiltDeg: 0, stabilization: 1 },
+      { id: 'plat-high-l', x: 250, y: 270, width: 185, height: 18, bobAmp: 5, bobPhase: 0.0, baseY: 270, tiltDeg: 0, stabilization: 0.85 },
+      { id: 'plat-high-r', x: 845, y: 270, width: 185, height: 18, bobAmp: 5, bobPhase: 3.1, baseY: 270, tiltDeg: 0, stabilization: 0.85 },
     ];
   }
 
@@ -647,20 +665,63 @@
     const tiltPenalty = (Math.abs(gyro.tiltDeg) / MAX_TILT_DEG) * 24 + (Math.abs(gyro.innerPitchDeg) / MAX_PITCH_DEG) * 14;
     gyro.stability = Math.round(clamp(55 + rpmBonus * 0.62 - tiltPenalty, 10, 100));
 
+    // Simplified flywheel angular momentum: L = I * omega (rad/s)
+    const omega = (gyro.rpm / 60) * Math.PI * 2;
+    gyro.angularMomentum = GYRO_PHYSICS.flywheelInertia * omega;
+
+    // Torque from gimbal ring adjustments (proportional to velocity + offset)
+    const rawRingTorque =
+      (Math.abs(gyro.tiltVel) + Math.abs(gyro.innerPitchVel)) * 0.65 * GYRO_PHYSICS.ringGain +
+      (Math.abs(gyro.tiltDeg) + Math.abs(gyro.innerPitchDeg)) * 0.25;
+    gyro.appliedTorque = rawRingTorque;
+
+    // Automatic backup torque engages when stability drops below 75% to prevent broken gameplay
+    const instabilityRatio = clamp((75 - gyro.stability) / 65, 0, 1);
+    gyro.backupTorque = instabilityRatio * GYRO_PHYSICS.backupTorqueMax;
+
+    // Total torque with hard safety clamp & spike detection
+    const unclampedTotal = gyro.appliedTorque + gyro.backupTorque;
+    gyro.totalTorque = clamp(unclampedTotal, 0, GYRO_PHYSICS.torqueSpikeClamp);
+
+    if (unclampedTotal >= GYRO_PHYSICS.torqueSpikeThreshold) {
+      gyro.torqueSpikeActive = true;
+      gyro.torqueSpikeTimer = 0.35;
+    } else if (gyro.torqueSpikeTimer > 0) {
+      gyro.torqueSpikeTimer = Math.max(0, gyro.torqueSpikeTimer - dt);
+      if (gyro.torqueSpikeTimer === 0) {
+        gyro.torqueSpikeActive = false;
+      }
+    }
+
     gyro.charge = clamp(gyro.rpm / 240, 0.08, 1);
     gameState.energy = Math.round(gyro.charge * gameState.maxEnergy);
   }
 
   /**
-   * Placeholder platforms update.
-   * TODO: Add moving platform paths, surface friction, one-way jump-through,
-   *       and solid AABB/circle collision hooks.
+   * Platform stabilization driven by the gyroscope's tunable physics model.
+   * Ring tilt gently nudges floating platforms; higher angular momentum & backup torque
+   * keep sway damped and readable.
    */
-  function updatePlatformsPlaceholder() {
+  function updatePlatformsPlaceholder(dt = 0.016) {
     const t = gameState.elapsedTime;
+    const gyro = gameState.gyroscope;
+    const momentumFactor = clamp(gyro.angularMomentum / 28, 0.25, 1);
+    const netStabilization = clamp((gyro.stability / 100) * 0.75 + momentumFactor * 0.25, 0.15, 1);
+
     for (const platform of gameState.platforms) {
+      platform.stabilization = netStabilization;
       if (platform.bobAmp > 0) {
-        platform.y = platform.baseY + Math.sin(t * 1.2 + platform.bobPhase) * platform.bobAmp;
+        // Better stabilization visibly reduces vertical bobbing amplitude
+        const dampedAmp = platform.bobAmp * (1.25 - netStabilization * 0.75);
+        platform.y = platform.baseY + Math.sin(t * 1.2 + platform.bobPhase) * dampedAmp;
+
+        // Subtle platform tilt influenced by outer gimbal tilt & damped by momentum
+        const targetTilt = clamp(
+          (gyro.tiltDeg / 42) * (1 - netStabilization * 0.45) * GYRO_PHYSICS.maxPlatformTiltDeg,
+          -GYRO_PHYSICS.maxPlatformTiltDeg,
+          GYRO_PHYSICS.maxPlatformTiltDeg
+        );
+        platform.tiltDeg += (targetTilt - platform.tiltDeg) * Math.min(1, dt * GYRO_PHYSICS.platformResponseRate);
       }
     }
   }
@@ -1096,18 +1157,25 @@
   function drawPlatforms() {
     for (const plat of gameState.platforms) {
       ctx.save();
+      const cx = plat.x + plat.width * 0.5;
+      const cy = plat.y + plat.height * 0.5;
+      ctx.translate(cx, cy);
+      if (plat.tiltDeg) {
+        ctx.rotate((plat.tiltDeg * Math.PI) / 180);
+      }
+
       ctx.fillStyle = COLORS.platformFill;
       ctx.strokeStyle = COLORS.platformEdge;
       ctx.lineWidth = 1.5;
 
       ctx.beginPath();
-      ctx.roundRect(plat.x, plat.y, plat.width, plat.height, 6);
+      ctx.roundRect(-plat.width * 0.5, -plat.height * 0.5, plat.width, plat.height, 6);
       ctx.fill();
       ctx.stroke();
 
-      // Lit top rail
-      ctx.fillStyle = COLORS.platformTop;
-      ctx.fillRect(plat.x + 8, plat.y + 1, plat.width - 16, 3);
+      // Lit top rail (emerald tint when highly stabilized, amber when swaying)
+      ctx.fillStyle = plat.bobAmp > 0 && plat.stabilization < 0.65 ? COLORS.accentAmber : COLORS.platformTop;
+      ctx.fillRect(-plat.width * 0.5 + 8, -plat.height * 0.5 + 1, plat.width - 16, 3);
       ctx.restore();
     }
   }
@@ -1303,16 +1371,62 @@
     ctx.fillText(stabText, -panelW * 0.5 + 248, panelY + 21);
 
     // Subtle direction / limit pill badge under the telemetry card
-    if (gyro.atTiltLimit || gyro.atPitchLimit) {
+    // Compact Angular Momentum & Torque Spike bar
+    const tBarY = panelY + panelH + 6;
+    const tBarW = panelW;
+    const tBarH = 22;
+    ctx.fillStyle = COLORS.hudBg;
+    ctx.strokeStyle = gyro.torqueSpikeActive ? '#f43f5e' : COLORS.hudBorder;
+    ctx.lineWidth = gyro.torqueSpikeActive ? 1.5 : 1;
+    ctx.beginPath();
+    ctx.roundRect(-tBarW * 0.5, tBarY, tBarW, tBarH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    const meterLeft = -tBarW * 0.5 + 116;
+    const meterRight = tBarW * 0.5 - 12;
+    const meterW = meterRight - meterLeft;
+    const normTorque = clamp(gyro.totalTorque / GYRO_PHYSICS.torqueSpikeClamp, 0, 1);
+    const threshX = meterLeft + (GYRO_PHYSICS.torqueSpikeThreshold / GYRO_PHYSICS.torqueSpikeClamp) * meterW;
+
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = COLORS.textMuted;
+    ctx.fillText(`L:${gyro.angularMomentum.toFixed(1)}`, -tBarW * 0.5 + 10, tBarY + 14);
+    ctx.fillStyle = gyro.backupTorque > 1 ? COLORS.accentAmber : COLORS.textMuted;
+    ctx.fillText(`BK:${Math.round(gyro.backupTorque)}`, -tBarW * 0.5 + 64, tBarY + 14);
+
+    // Torque bar track & fill
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(meterLeft, tBarY + 7, meterW, 8);
+    ctx.fillStyle = gyro.torqueSpikeActive ? '#f43f5e' : gyro.totalTorque > 38 ? '#f59e0b' : '#22d3ee';
+    ctx.fillRect(meterLeft, tBarY + 7, meterW * normTorque, 8);
+
+    // Safety threshold marker
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(threshX, tBarY + 4);
+    ctx.lineTo(threshX, tBarY + 18);
+    ctx.stroke();
+
+    // Status pill badge below torque bar
+    const badgeY = tBarY + tBarH + 14;
+    if (gyro.torqueSpikeActive) {
       ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fb7185';
-      ctx.fillText('GIMBAL LIMIT REACHED', 0, panelY + panelH + 14);
+      ctx.fillText('TORQUE SPIKE — CLAMPED', 0, badgeY);
+    } else if (gyro.atTiltLimit || gyro.atPitchLimit) {
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fb7185';
+      ctx.fillText('GIMBAL LIMIT REACHED', 0, badgeY);
     } else if (gyro.fineAdjustActive) {
       ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#34d399';
-      ctx.fillText(inputState.mouse.rightDown ? 'FINE RE-CENTER' : 'FINE ADJUST ACTIVE', 0, panelY + panelH + 14);
+      ctx.fillText(inputState.mouse.rightDown ? 'FINE RE-CENTER' : 'FINE ADJUST ACTIVE', 0, badgeY);
     }
 
     ctx.restore();
@@ -1676,7 +1790,7 @@
       gameState.gyroscope.flywheelAngle += 1.4 * dt;
     }
 
-    updatePlatformsPlaceholder();
+    updatePlatformsPlaceholder(dt);
     updateHazardsPlaceholder();
     updateEnergyTokens(dt);
     updateEnvironment(dt);
