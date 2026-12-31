@@ -566,10 +566,10 @@
 
   function createWarpThreads() {
     return [
-      { id: 'wt-1', x1: 185, y1: 288, x2: 335, y2: 365, phase: 0.0, active: true, sag: 18, hitFlash: 0 },
-      { id: 'wt-2', x1: 495, y1: 150, x2: 605, y2: 245, phase: 1.4, active: false, sag: -14, hitFlash: 0 },
-      { id: 'wt-3', x1: 675, y1: 245, x2: 785, y2: 150, phase: 2.9, active: true, sag: 16, hitFlash: 0 },
-      { id: 'wt-4', x1: 945, y1: 365, x2: 1095, y2: 288, phase: 4.2, active: false, sag: -16, hitFlash: 0 },
+      { id: 'wt-1', x1: 185, y1: 288, x2: 335, y2: 365, baseY1: 288, baseY2: 365, moveAmp: 22, moveSpeed: 0.9, phase: 0.0, active: false, state: 'safe', sag: 18, hitFlash: 0 },
+      { id: 'wt-2', x1: 495, y1: 150, x2: 605, y2: 245, baseY1: 150, baseY2: 245, moveAmp: 18, moveSpeed: 1.1, phase: 1.4, active: false, state: 'safe', sag: -14, hitFlash: 0 },
+      { id: 'wt-3', x1: 675, y1: 245, x2: 785, y2: 150, baseY1: 245, baseY2: 150, moveAmp: 18, moveSpeed: 1.1, phase: 2.9, active: false, state: 'safe', sag: 16, hitFlash: 0 },
+      { id: 'wt-4', x1: 945, y1: 365, x2: 1095, y2: 288, baseY1: 365, baseY2: 288, moveAmp: 22, moveSpeed: 0.9, phase: 4.2, active: false, state: 'safe', sag: -16, hitFlash: 0 },
     ];
   }
 
@@ -801,8 +801,10 @@
 
     const halfW = player.width * 0.5;
     const halfH = player.height * 0.5;
-    player.x = clamp(player.x + nx * player.previewSpeed * dt, WORLD.padding + halfW, WORLD.width - WORLD.padding - halfW);
-    player.y = clamp(player.y + ny * player.previewSpeed * dt, WORLD.padding + halfH, WORLD.height - WORLD.padding - halfH);
+    // Hold Shift for rapid repositioning through safe warp thread openings
+    const speedMult = isKeyHeld('ShiftLeft', 'ShiftRight') ? 1.65 : 1;
+    player.x = clamp(player.x + nx * player.previewSpeed * speedMult * dt, WORLD.padding + halfW, WORLD.width - WORLD.padding - halfW);
+    player.y = clamp(player.y + ny * player.previewSpeed * speedMult * dt, WORLD.padding + halfH, WORLD.height - WORLD.padding - halfH);
 
     // Track facing direction and idle/run animation state
     if (moveX !== 0) {
@@ -911,8 +913,26 @@
       // Level 1 keeps all warp threads inactive for clear learning shot paths
       if (gameState.level === 1) {
         thread.active = false;
+        thread.state = 'safe';
+        thread.y1 = thread.baseY1;
+        thread.y2 = thread.baseY2;
       } else {
-        thread.active = Math.sin(gameState.elapsedTime * 0.75 + thread.phase) > -0.15;
+        // Level 2+: gently move thread sections and cycle safe -> warning -> active
+        const sway = Math.sin(gameState.elapsedTime * thread.moveSpeed + thread.phase) * thread.moveAmp;
+        thread.y1 = thread.baseY1 + sway;
+        thread.y2 = thread.baseY2 - sway * 0.65;
+
+        const cycle = Math.sin(gameState.elapsedTime * 0.85 + thread.phase);
+        if (cycle > 0.15) {
+          thread.state = 'active';
+          thread.active = true;
+        } else if (cycle > -0.25) {
+          thread.state = 'warning';
+          thread.active = false;
+        } else {
+          thread.state = 'safe';
+          thread.active = false;
+        }
       }
       if (thread.hitFlash > 0) {
         thread.hitFlash = Math.max(0, thread.hitFlash - dt);
@@ -2220,7 +2240,29 @@
       const my = (thread.y1 + thread.y2) * 0.5;
 
       ctx.save();
-      if (!thread.active) {
+      if (thread.state === 'warning') {
+        // WARNING CUE: pulsing amber pre-energize telegraph before locking route
+        const pulseA = 0.45 + 0.45 * Math.sin(t * 16 + thread.phase);
+        ctx.strokeStyle = `rgba(245, 158, 11, ${pulseA.toFixed(2)})`;
+        ctx.lineWidth = 3.2;
+        ctx.setLineDash([8, 5]);
+        ctx.beginPath();
+        ctx.moveTo(thread.x1, thread.y1);
+        ctx.quadraticCurveTo(mx, my + thread.sag * 0.6, thread.x2, thread.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(thread.x1, thread.y1, 4.5, 0, Math.PI * 2);
+        ctx.arc(thread.x2, thread.y2, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText('! CHARGING', mx, my - 8);
+      } else if (!thread.active) {
         // SAFE THREAD: calm, thin, low-contrast slate-teal line
         ctx.strokeStyle = 'rgba(100, 116, 139, 0.52)';
         ctx.lineWidth = 2;
