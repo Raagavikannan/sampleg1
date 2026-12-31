@@ -112,7 +112,9 @@
     resultScore: document.getElementById('result-score'),
     resultAccuracy: document.getElementById('result-accuracy'),
     btnResultRestart: document.getElementById('btn-result-restart'),
+    btnResultMenu: document.getElementById('btn-result-menu'),
     btnResultNext: document.getElementById('btn-result-next'),
+    btnMenuPause: document.getElementById('btn-menu-pause'),
     btnStart: document.getElementById('btn-start'),
     btnHowto: document.getElementById('btn-howto'),
     btnHowtoBack: document.getElementById('btn-howto-back'),
@@ -385,6 +387,12 @@
         setGameMode(GAME_MODES.PLAYING);
       });
     }
+    const goToTitleMenu = () => {
+      showingHowto = false;
+      setGameMode(GAME_MODES.TITLE);
+    };
+    if (ui.btnResultMenu) ui.btnResultMenu.addEventListener('click', goToTitleMenu);
+    if (ui.btnMenuPause) ui.btnMenuPause.addEventListener('click', goToTitleMenu);
     ui.btnRestartPause.addEventListener('click', () => {
       resetGameState();
       setGameMode(GAME_MODES.PLAYING);
@@ -658,6 +666,7 @@
       warpPenaltyTimer: 0,
       warpNoticeTimer: 0,
       activePulses: [],
+      impactParticles: [],
       hud: createHudState(),
       environment: createEnvironment(),
       tutorial: {
@@ -958,6 +967,7 @@
         gameState.objectiveNoticeText = 'THREAD COLLISION (-10 SCORE / -15 ENERGY)';
         gameState.objectiveNoticeColor = '#fb7185';
         gameState.objectiveNoticeTimer = 1.8;
+        spawnImpactBurst(player.x, player.y, '#f43f5e', 14);
         playTone(140, 0.22, 'sawtooth', 0.07);
       }
     }
@@ -967,6 +977,49 @@
    * Advance active pulses, check valid paths to hidden heat sources, update
    * corresponding bolometer nodes, and fade brief thermal signatures.
    */
+  function spawnImpactBurst(x, y, color, count = 10) {
+    for (let i = 0; i < count; i += 1) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const spd = 65 + Math.random() * 110;
+      gameState.impactParticles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: 0.35 + Math.random() * 0.25,
+        maxLife: 0.6,
+        color,
+        radius: 2 + Math.random() * 2.5,
+      });
+    }
+  }
+
+  function updateImpactParticles(dt) {
+    for (let i = gameState.impactParticles.length - 1; i >= 0; i -= 1) {
+      const p = gameState.impactParticles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+      p.life -= dt;
+      if (p.life <= 0) {
+        gameState.impactParticles.splice(i, 1);
+      }
+    }
+  }
+
+  function drawImpactParticles() {
+    ctx.save();
+    for (const p of gameState.impactParticles) {
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   function updatePulsesAndBolometers(dt) {
     if (gameState.objectiveNoticeTimer > 0) {
       gameState.objectiveNoticeTimer = Math.max(0, gameState.objectiveNoticeTimer - dt);
@@ -996,6 +1049,10 @@
         }
         const distB = Math.hypot(bumper.x - pulse.x, bumper.y - pulse.y);
         if (distB <= pulse.radius + bumper.length * 0.35 && distB >= prevRadius - bumper.length * 0.35) {
+          if (bumper.hitFlash <= 0.1) {
+            playTone(880, 0.06, 'sine', 0.04);
+            spawnImpactBurst(bumper.x, bumper.y, '#67e8f9', 8);
+          }
           pulse.rebounded = true;
           bumper.hitFlash = 0.35;
           if (gameState.tutorial && gameState.tutorial.active) {
@@ -1034,6 +1091,7 @@
             }
             if (firstMap) {
               gameState.shotsHit += 1;
+              spawnImpactBurst(source.x, source.y, '#34d399', 16);
               const mult = gameState.scoreMultiplier;
               const basePts = pulse.rebounded ? 45 : 25;
               const earned = Math.round(basePts * mult);
@@ -2716,6 +2774,7 @@
     drawEnergyTokens();
     drawAimPreview();
     drawActivePulses();
+    drawImpactParticles();
     drawHeatSignatures();
     drawPlayer();
     drawTutorialGuide();
@@ -2750,6 +2809,7 @@
     updateWarpThreads(dt);
     updateEnergyTokens(dt);
     updatePulsesAndBolometers(dt);
+    updateImpactParticles(dt);
     updateEnvironment(dt);
     updateHudPlaceholder(dt);
   }
