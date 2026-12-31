@@ -317,9 +317,19 @@
       outerAngle: 0,
       innerAngle: Math.PI * 0.2,
       flywheelAngle: 0,
-      // Assembly telemetry values (placeholder math, full physics TBD)
+      // Assembly telemetry & precession control values
       rpm: 90,
       tiltDeg: 0,
+      targetTiltDeg: 0,
+      tiltVel: 0,
+      innerPitchDeg: 0,
+      targetInnerPitchDeg: 0,
+      innerPitchVel: 0,
+      controlDir: 0, // -1 left, 0 neutral, 1 right
+      pitchDir: 0, // -1 up, 0 neutral, 1 down
+      fineAdjustActive: false,
+      atTiltLimit: false,
+      atPitchLimit: false,
       stability: 86,
       charge: 0.45,
       targetTilt: 0,
@@ -573,30 +583,68 @@
    */
   function updateGyroscopePlaceholder(dt) {
     const gyro = gameState.gyroscope;
+    const MAX_TILT_DEG = 42;
+    const MAX_PITCH_DEG = 35;
+
+    // Keyboard ring rotation / precession controls (Arrow keys or WASD)
+    const ringX = (isKeyHeld('KeyD', 'ArrowRight') ? 1 : 0) - (isKeyHeld('KeyA', 'ArrowLeft') ? 1 : 0);
+    const ringY = (isKeyHeld('KeyS', 'ArrowDown') ? 1 : 0) - (isKeyHeld('KeyW', 'ArrowUp') ? 1 : 0);
     const spinInput = (isKeyHeld('KeyE') ? 1 : 0) - (isKeyHeld('KeyQ') ? 1 : 0);
 
+    gyro.controlDir = ringX;
+    gyro.pitchDir = ringY;
+    gyro.fineAdjustActive = inputState.mouse.leftDown || inputState.mouse.rightDown;
+
+    // Apply keyboard precession to outer & inner gimbal targets
+    const outerRate = 68; // deg/s
+    const innerRate = 58; // deg/s
+    gyro.targetTiltDeg += ringX * outerRate * dt;
+    gyro.targetInnerPitchDeg += ringY * innerRate * dt;
+
+    // Optional mouse button fine adjustment:
+    // Left button = fine aim toward pointer offset; Right button = gently re-center
+    if (inputState.mouse.leftDown && inputState.mouse.inside) {
+      const fineX = clamp((inputState.mouse.x - gyro.x) / (WORLD.width * 0.35), -1, 1);
+      const fineY = clamp((inputState.mouse.y - gyro.y) / (WORLD.height * 0.35), -1, 1);
+      gyro.targetTiltDeg += (fineX * MAX_TILT_DEG - gyro.targetTiltDeg) * Math.min(1, dt * 3.0);
+      gyro.targetInnerPitchDeg += (fineY * MAX_PITCH_DEG - gyro.targetInnerPitchDeg) * Math.min(1, dt * 3.0);
+      gyro.controlDir = Math.abs(fineX) > 0.05 ? Math.sign(fineX) : gyro.controlDir;
+    } else if (inputState.mouse.rightDown) {
+      gyro.targetTiltDeg += (0 - gyro.targetTiltDeg) * Math.min(1, dt * 3.5);
+      gyro.targetInnerPitchDeg += (0 - gyro.targetInnerPitchDeg) * Math.min(1, dt * 3.5);
+    }
+
+    // Clamp targets to safe mechanical limits and flag stops
+    gyro.atTiltLimit = gyro.targetTiltDeg <= -MAX_TILT_DEG || gyro.targetTiltDeg >= MAX_TILT_DEG;
+    gyro.atPitchLimit = gyro.targetInnerPitchDeg <= -MAX_PITCH_DEG || gyro.targetInnerPitchDeg >= MAX_PITCH_DEG;
+    gyro.targetTiltDeg = clamp(gyro.targetTiltDeg, -MAX_TILT_DEG, MAX_TILT_DEG);
+    gyro.targetInnerPitchDeg = clamp(gyro.targetInnerPitchDeg, -MAX_PITCH_DEG, MAX_PITCH_DEG);
+
+    // Smooth critically-damped spring interpolation for silky gimbal motion
+    const stiffness = 14;
+    const damping = 7.2;
+    gyro.tiltVel += ((gyro.targetTiltDeg - gyro.tiltDeg) * stiffness - gyro.tiltVel * damping) * dt;
+    gyro.tiltDeg = clamp(gyro.tiltDeg + gyro.tiltVel * dt, -MAX_TILT_DEG, MAX_TILT_DEG);
+
+    gyro.innerPitchVel += ((gyro.targetInnerPitchDeg - gyro.innerPitchDeg) * stiffness - gyro.innerPitchVel * damping) * dt;
+    gyro.innerPitchDeg = clamp(gyro.innerPitchDeg + gyro.innerPitchVel * dt, -MAX_PITCH_DEG, MAX_PITCH_DEG);
+
+    // Spin RPM control (Q/E or mouse wheel)
     gyro.rpm = clamp(gyro.rpm + spinInput * 90 * dt - inputState.mouse.wheelDelta * 12, 15, 240);
 
     // Independent angular speeds for outer gimbal, inner gimbal, and central flywheel
     const spinFactor = gyro.rpm / 60;
-    gyro.outerAngle += (0.28 + spinFactor * 0.24) * dt;
-    gyro.innerAngle -= (0.52 + spinFactor * 0.48) * dt;
+    gyro.outerAngle += (0.28 + spinFactor * 0.24 + (gyro.tiltVel * 0.015)) * dt;
+    gyro.innerAngle -= (0.52 + spinFactor * 0.48 + (gyro.innerPitchVel * 0.02)) * dt;
     gyro.flywheelAngle += (1.9 + spinFactor * 2.4) * dt;
 
-    // Smooth tilt target driven by pointer position (or subtle sway when outside)
     if (inputState.mouse.inside) {
       gyro.targetTilt = Math.atan2(inputState.mouse.y - gyro.y, inputState.mouse.x - gyro.x);
-      const normX = clamp((inputState.mouse.x - gyro.x) / (WORLD.width * 0.35), -1, 1);
-      const desiredTiltDeg = normX * 42;
-      gyro.tiltDeg += (desiredTiltDeg - gyro.tiltDeg) * Math.min(1, dt * 4.5);
-    } else {
-      const idleTiltDeg = Math.sin(gameState.elapsedTime * 0.9) * 14;
-      gyro.tiltDeg += (idleTiltDeg - gyro.tiltDeg) * Math.min(1, dt * 2.5);
     }
 
-    // Derived stability: higher RPM stabilizes, extreme tilt lowers stability
+    // Derived stability: higher RPM stabilizes, extreme tilt/pitch lowers stability
     const rpmBonus = clamp(gyro.rpm / 220, 0, 1) * 72;
-    const tiltPenalty = (Math.abs(gyro.tiltDeg) / 45) * 32;
+    const tiltPenalty = (Math.abs(gyro.tiltDeg) / MAX_TILT_DEG) * 24 + (Math.abs(gyro.innerPitchDeg) / MAX_PITCH_DEG) * 14;
     gyro.stability = Math.round(clamp(55 + rpmBonus * 0.62 - tiltPenalty, 10, 100));
 
     gyro.charge = clamp(gyro.rpm / 240, 0.08, 1);
@@ -1084,14 +1132,42 @@
     // Subtle assembly tilt axis line
     ctx.save();
     ctx.rotate(tiltRad);
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+    ctx.strokeStyle = gyro.atTiltLimit ? 'rgba(244, 63, 94, 0.65)' : 'rgba(245, 158, 11, 0.28)';
     ctx.setLineDash([5, 5]);
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = gyro.atTiltLimit ? 2 : 1.5;
     ctx.beginPath();
     ctx.moveTo(0, -outerRadius - 22);
     ctx.lineTo(0, outerRadius + 16);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    // Visible directional precession arcs around the outer gimbal
+    if (gyro.controlDir !== 0 || gyro.fineAdjustActive) {
+      const dir = gyro.controlDir || 1;
+      const arcRadius = outerRadius + 18;
+      const arcColor = gyro.atTiltLimit
+        ? 'rgba(244, 63, 94, 0.85)'
+        : gyro.fineAdjustActive
+          ? 'rgba(52, 211, 153, 0.85)'
+          : 'rgba(34, 211, 238, 0.85)';
+
+      ctx.strokeStyle = arcColor;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      const startA = -Math.PI * 0.5 - 0.35;
+      const endA = -Math.PI * 0.5 + 0.35;
+      ctx.arc(0, 0, arcRadius, startA, endA);
+      ctx.stroke();
+
+      // Arrowhead showing CW vs CCW command direction
+      const tipA = dir > 0 ? endA : startA;
+      const tx = Math.cos(tipA) * arcRadius;
+      const ty = Math.sin(tipA) * arcRadius;
+      ctx.fillStyle = arcColor;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // --- 1. Outer Gimbal Ring (Brass + Coil Blocks) ---
     ctx.save();
@@ -1128,11 +1204,12 @@
 
     // --- 2. Inner Gimbal Ring (Cyan Induction Ring + Pivot Pins) ---
     ctx.save();
+    const innerScaleY = clamp(0.72 + (gyro.innerPitchDeg / 35) * 0.22, 0.42, 0.96);
     ctx.rotate(gyro.innerAngle);
-    ctx.strokeStyle = COLORS.accentCyan;
+    ctx.strokeStyle = gyro.atPitchLimit ? '#fb7185' : COLORS.accentCyan;
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.ellipse(0, 0, innerRadius, innerRadius * 0.72, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, innerRadius, innerRadius * innerScaleY, 0, 0, Math.PI * 2);
     ctx.stroke();
 
     // Pivot pins linking inner gimbal to outer housing
@@ -1224,6 +1301,19 @@
     ctx.fillText('STAB ', -panelW * 0.5 + 212, panelY + 21);
     ctx.fillStyle = stabColor;
     ctx.fillText(stabText, -panelW * 0.5 + 248, panelY + 21);
+
+    // Subtle direction / limit pill badge under the telemetry card
+    if (gyro.atTiltLimit || gyro.atPitchLimit) {
+      ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fb7185';
+      ctx.fillText('GIMBAL LIMIT REACHED', 0, panelY + panelH + 14);
+    } else if (gyro.fineAdjustActive) {
+      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#34d399';
+      ctx.fillText(inputState.mouse.rightDown ? 'FINE RE-CENTER' : 'FINE ADJUST ACTIVE', 0, panelY + panelH + 14);
+    }
 
     ctx.restore();
   }
